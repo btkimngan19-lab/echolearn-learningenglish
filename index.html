@@ -1,0 +1,3181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EchoLearn – Master English Connected Speech</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+          },
+          colors: {
+            lavender: {
+              50: '#FAF5FF',
+              100: '#F3E8FF',
+              200: '#E9D5FF',
+              500: '#A855F7',
+              600: '#9333EA',
+            },
+            skysoft: {
+              50: '#F0F9FF',
+              100: '#E0F2FE',
+              600: '#0284C7',
+            },
+            cream: '#FAFAF9',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #FAFAF9;
+      color: #1E293B;
+      overflow-x: hidden;
+    }
+    @keyframes wavePulse {
+      0%, 100% { transform: scaleY(0.35); }
+      50% { transform: scaleY(1); }
+    }
+    .wave-bar {
+      transform-origin: center;
+      transition: transform 0.2s ease;
+    }
+    .playing .wave-bar:nth-child(1) { animation: wavePulse 0.65s infinite ease-in-out 0.0s; }
+    .playing .wave-bar:nth-child(2) { animation: wavePulse 0.65s infinite ease-in-out 0.12s; }
+    .playing .wave-bar:nth-child(3) { animation: wavePulse 0.65s infinite ease-in-out 0.24s; }
+    .playing .wave-bar:nth-child(4) { animation: wavePulse 0.65s infinite ease-in-out 0.36s; }
+    .playing .wave-bar:nth-child(5) { animation: wavePulse 0.65s infinite ease-in-out 0.48s; }
+    .playing .wave-bar:nth-child(6) { animation: wavePulse 0.65s infinite ease-in-out 0.18s; }
+    .playing .wave-bar:nth-child(7) { animation: wavePulse 0.65s infinite ease-in-out 0.30s; }
+
+    .notebook-paper {
+      background-image: linear-gradient(to bottom, transparent 95%, #E2E8F0 96%);
+      background-size: 100% 2.2rem;
+    }
+    .fade-in {
+      animation: fadeIn 0.25s ease-out forwards;
+    }
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-gradient-to-br from-[#FAF5FF] via-[#FAFAF9] to-[#F0F9FF]">
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <!-- Toast Notification Container -->
+  <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
+
+  <script>
+    /* ============================================================================
+       1. AUDIO ENGINE (Web Speech API - SpeechSynthesis)
+       Supports careful word-by-word pronunciation vs. natural connected speech
+       ============================================================================ */
+    const AudioEngine = {
+      currentId: null,
+      speechTimer: null,
+      preferredVoice: null,
+
+      init() {
+        const loadVoices = () => {
+          const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+          if (!voices.length) return;
+          this.preferredVoice =
+            voices.find(v => v.lang.startsWith('en-US') && (v.name.includes('Google') || v.name.includes('Aria') || v.name.includes('Jenny') || v.name.includes('Samantha'))) ||
+            voices.find(v => v.lang.startsWith('en-US')) ||
+            voices.find(v => v.lang.startsWith('en')) ||
+            voices[0];
+        };
+        loadVoices();
+        if (window.speechSynthesis && window.speechSynthesis.onvoiceschanged !== undefined) {
+          window.speechSynthesis.onvoiceschanged = loadVoices;
+        }
+      },
+
+      stop() {
+        if (this.speechTimer) {
+          clearTimeout(this.speechTimer);
+          this.speechTimer = null;
+        }
+        if (window.speechSynthesis) {
+          window.speechSynthesis.cancel();
+        }
+        this.currentId = null;
+        document.querySelectorAll('.audio-player-box').forEach(el => {
+          el.classList.remove('playing', 'ring-2', 'ring-indigo-500');
+          const icon = el.querySelector('.play-icon');
+          if (icon) icon.innerHTML = this.playSvg();
+        });
+      },
+
+      play(text, mode = 'natural', playerId = null) {
+        if (!window.speechSynthesis) {
+          showToast('Your browser does not support Speech Synthesis audio.', 'error');
+          return;
+        }
+        const wasSame = this.currentId === playerId && playerId !== null;
+        this.stop();
+        if (wasSame) return;
+
+        this.currentId = playerId;
+        if (playerId) {
+          const el = document.getElementById(playerId);
+          if (el) {
+            el.classList.add('playing', 'ring-2', 'ring-indigo-500');
+            const icon = el.querySelector('.play-icon');
+            if (icon) icon.innerHTML = this.stopSvg();
+          }
+        }
+
+        if (mode === 'careful') {
+          // Speak word-by-word distinctly without repeating or merging
+          const cleanWords = text.replace(/[.,?!"]/g, '').split(/\s+/).filter(Boolean);
+          let idx = 0;
+          const speakNextWord = () => {
+            if (this.currentId !== playerId || idx >= cleanWords.length) {
+              this.stop();
+              return;
+            }
+            const utter = new SpeechSynthesisUtterance(cleanWords[idx]);
+            if (this.preferredVoice) utter.voice = this.preferredVoice;
+            utter.lang = 'en-US';
+            utter.rate = 0.82;
+            utter.pitch = 1.02;
+            utter.onend = () => {
+              idx++;
+              this.speechTimer = setTimeout(speakNextWord, 210);
+            };
+            utter.onerror = () => this.stop();
+            window.speechSynthesis.speak(utter);
+          };
+          speakNextWord();
+        } else {
+          // Natural fluent connected speech
+          const utter = new SpeechSynthesisUtterance(text);
+          if (this.preferredVoice) utter.voice = this.preferredVoice;
+          utter.lang = 'en-US';
+          utter.rate = mode === 'slow' ? 0.78 : 1.02;
+          utter.pitch = 1.0;
+          utter.onend = () => this.stop();
+          utter.onerror = () => this.stop();
+          window.speechSynthesis.speak(utter);
+        }
+      },
+
+      playSvg() {
+        return `<svg class="w-4 h-4 fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>`;
+      },
+      stopSvg() {
+        return `<svg class="w-4 h-4 fill-current" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+      }
+    };
+
+    function renderAudioPlayer({ id, text, mode = 'natural', label = 'Listen', compact = false }) {
+      const safeText = text.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+      if (compact) {
+        return `
+          <button type="button" id="${id}" onclick="AudioEngine.play('${safeText}', '${mode}', '${id}')"
+            class="audio-player-box inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-medium text-sm transition shadow-sm border border-indigo-100">
+            <span class="play-icon w-6 h-6 rounded-full bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              ${AudioEngine.playSvg()}
+            </span>
+            <span>${label}</span>
+            <span class="flex items-center gap-0.5 h-3.5 ml-1">
+              <span class="wave-bar w-0.5 h-3 bg-indigo-500 rounded-full"></span>
+              <span class="wave-bar w-0.5 h-3.5 bg-indigo-500 rounded-full"></span>
+              <span class="wave-bar w-0.5 h-2.5 bg-indigo-500 rounded-full"></span>
+              <span class="wave-bar w-0.5 h-3.5 bg-indigo-500 rounded-full"></span>
+              <span class="wave-bar w-0.5 h-2 bg-indigo-500 rounded-full"></span>
+            </span>
+          </button>
+        `;
+      }
+      return `
+        <div id="${id}" onclick="AudioEngine.play('${safeText}', '${mode}', '${id}')"
+          class="audio-player-box cursor-pointer select-none flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-white hover:bg-indigo-50/70 border border-slate-200/80 shadow-sm transition">
+          <div class="flex items-center gap-3">
+            <span class="play-icon w-10 h-10 rounded-full bg-gradient-to-tr from-indigo-600 to-purple-500 text-white flex items-center justify-center shadow-md shrink-0">
+              ${AudioEngine.playSvg()}
+            </span>
+            <div>
+              <div class="text-xs font-semibold uppercase tracking-wider text-indigo-600">${label}</div>
+              <div class="text-xs text-slate-500">${mode === 'careful' ? 'Word-by-word pronunciation' : 'Natural connected speech'}</div>
+            </div>
+          </div>
+          <div class="flex items-center gap-1 h-6 px-2">
+            <span class="wave-bar w-1 h-3 bg-purple-400 rounded-full"></span>
+            <span class="wave-bar w-1 h-5 bg-indigo-500 rounded-full"></span>
+            <span class="wave-bar w-1 h-4 bg-sky-500 rounded-full"></span>
+            <span class="wave-bar w-1 h-6 bg-indigo-600 rounded-full"></span>
+            <span class="wave-bar w-1 h-3.5 bg-purple-500 rounded-full"></span>
+            <span class="wave-bar w-1 h-5 bg-sky-500 rounded-full"></span>
+            <span class="wave-bar w-1 h-2.5 bg-indigo-400 rounded-full"></span>
+          </div>
+        </div>
+      `;
+    }
+
+    /* ============================================================================
+       2. CUSTOM SVG ILLUSTRATIONS & LOGO
+       ============================================================================ */
+    const EchoSVG = {
+      logo(size = 'w-10 h-10') {
+        return `
+          <svg class="${size}" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="echoGrad1" x1="15" y1="20" x2="85" y2="85" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0284C7"/>
+                <stop offset="55%" stop-color="#2563EB"/>
+                <stop offset="100%" stop-color="#2DD4BF"/>
+              </linearGradient>
+              <linearGradient id="echoGrad2" x1="20" y1="15" x2="75" y2="40" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#0369A1"/>
+                <stop offset="100%" stop-color="#38BDF8"/>
+              </linearGradient>
+            </defs>
+            <!-- Graduation Cap -->
+            <path d="M50 12L22 25L50 37L78 25L50 12Z" fill="url(#echoGrad2)"/>
+            <path d="M33 32V41C33 41 41 46 50 46C59 46 67 41 67 41V32L50 39.5L33 32Z" fill="url(#echoGrad1)"/>
+            <path d="M27 27V39" stroke="#0284C7" stroke-width="2.5" stroke-linecap="round"/>
+            <circle cx="27" cy="41" r="2.5" fill="#0284C7"/>
+            <!-- Stylized E Curve -->
+            <path d="M68 52C63 45 55 42 46 43C33 44 25 55 26 68C27 81 38 90 52 89C62 88 70 82 74 74" stroke="url(#echoGrad1)" stroke-width="9" stroke-linecap="round"/>
+            <!-- Flowing Sound Wave Swoosh -->
+            <path d="M16 83C12 72 22 62 39 60C57 58 72 51 81 36" stroke="url(#echoGrad1)" stroke-width="7.5" stroke-linecap="round"/>
+            <!-- Star Sparkle -->
+            <path d="M85 21L87.5 27.5L94 30L87.5 32.5L85 39L82.5 32.5L76 30L82.5 27.5L85 21Z" fill="#2DD4BF"/>
+            <circle cx="74" cy="21" r="2" fill="#38BDF8"/>
+          </svg>
+        `;
+      },
+
+      featureIcon(featureKey, size = 'w-16 h-16') {
+        const icons = {
+          linking: `
+            <svg class="${size}" viewBox="0 0 80 80" fill="none">
+              <rect width="80" height="80" rx="22" fill="#E0F2FE"/>
+              <circle cx="26" cy="40" r="13" fill="#7DD3FC"/>
+              <circle cx="54" cy="40" r="13" fill="#A5B4FC"/>
+              <path d="M26 40C33 27 47 53 54 40" stroke="#4F46E5" stroke-width="4.5" stroke-linecap="round"/>
+              <circle cx="26" cy="40" r="4" fill="#FFFFFF"/>
+              <circle cx="54" cy="40" r="4" fill="#FFFFFF"/>
+            </svg>`,
+          elision: `
+            <svg class="${size}" viewBox="0 0 80 80" fill="none">
+              <rect width="80" height="80" rx="22" fill="#F3E8FF"/>
+              <circle cx="25" cy="40" r="12" fill="#C084FC"/>
+              <circle cx="44" cy="40" r="9" fill="#DDD6FE" stroke="#A855F7" stroke-width="2" stroke-dasharray="3 3"/>
+              <circle cx="60" cy="40" r="5" fill="#EDE9FE" stroke="#C084FC" stroke-width="1.5" stroke-dasharray="2 2"/>
+              <path d="M21 40H29" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+            </svg>`,
+          assimilation: `
+            <svg class="${size}" viewBox="0 0 80 80" fill="none">
+              <rect width="80" height="80" rx="22" fill="#FEF3C7"/>
+              <rect x="16" y="28" width="22" height="24" rx="11" fill="#FBBF24"/>
+              <rect x="42" y="28" width="22" height="24" rx="11" fill="#F472B6"/>
+              <path d="M32 40C36 33 44 33 48 40C44 47 36 47 32 40Z" fill="#A855F7"/>
+            </svg>`,
+          weakforms: `
+            <svg class="${size}" viewBox="0 0 80 80" fill="none">
+              <rect width="80" height="80" rx="22" fill="#DCFCE7"/>
+              <rect x="18" y="24" width="12" height="32" rx="6" fill="#10B981"/>
+              <rect x="35" y="34" width="10" height="14" rx="5" fill="#86EFAC"/>
+              <rect x="50" y="22" width="12" height="36" rx="6" fill="#059669"/>
+            </svg>`
+        };
+        return icons[featureKey] || icons.linking;
+      }
+    };
+
+    /* ============================================================================
+       3. EDUCATIONAL CURRICULUM DATA (LEARN + 24 FEATURE PRACTICE QUESTIONS)
+       ============================================================================ */
+    const FEATURES_DATA = {
+      linking: {
+        key: 'linking',
+        name: 'Linking',
+        badgeColor: 'bg-sky-100 text-sky-700 border-sky-200',
+        accentBg: 'bg-sky-50',
+        accentBorder: 'border-sky-200',
+        cardDesc: 'Connecting words smoothly in natural English speech.',
+        step1: {
+          carefulText: 'Check. It. Out.',
+          naturalText: 'Check it out.',
+          highlightHTML: `
+            <div class="flex flex-wrap items-center justify-center gap-2 text-lg md:text-xl font-bold text-slate-800 my-3">
+              <span class="px-3 py-1 rounded-xl bg-sky-100 text-sky-800">Chec<span class="text-indigo-600 underline decoration-wavy">k</span></span>
+              <span class="text-indigo-500 font-extrabold">‿</span>
+              <span class="px-3 py-1 rounded-xl bg-purple-100 text-purple-800"><span class="text-indigo-600 underline decoration-wavy">i</span>t</span>
+              <span class="text-indigo-500 font-extrabold">‿</span>
+              <span class="px-3 py-1 rounded-xl bg-sky-100 text-sky-800"><span class="text-indigo-600 underline decoration-wavy">o</span>ut</span>
+              <span class="text-slate-400 mx-1">→</span>
+              <span class="px-3.5 py-1 rounded-xl bg-indigo-600 text-white shadow-sm">"Che-ki-tout"</span>
+            </div>
+          `,
+          comparison: [
+            'In Version 1, each word stops abruptly with a tiny pause, sounding robotic and disconnected.',
+            'In Version 2, the final consonant /k/ in "Check" jumps forward to attach to the vowel /ɪ/ in "it", and /t/ links to "out".',
+            'Native speakers avoid pausing between words so speech flows effortlessly in one continuous breath.'
+          ]
+        },
+        step2: {
+          definition: 'Linking happens when the final sound of one word connects smoothly to the first sound of the next word without a pause, making two or three words sound like one continuous word.',
+          types: [
+            {
+              title: '1. Consonant-to-Vowel Linking (C + V)',
+              explanation: 'When a word ends in a consonant sound and the next word starts with a vowel sound, the consonant moves over to start the next syllable.',
+              examples: [
+                { phrase: 'turn off', ipa: '/tɜːr.nɒf/', sentence: 'Please turn off the lights before leaving.' },
+                { phrase: 'an apple', ipa: '/ə.næ.pəl/', sentence: 'She eats an apple every morning.' },
+                { phrase: 'wake up', ipa: '/weɪ.kʌp/', sentence: 'I usually wake up at six thirty.' }
+              ]
+            },
+            {
+              title: '2. Vowel-to-Vowel Linking (/w/ & /j/ glides)',
+              explanation: 'When one word ends in a vowel sound and the next begins with a vowel sound, speakers insert a gentle /w/ (after rounded vowels like /uː, əʊ/) or /j/ (after spread vowels like /iː, eɪ, aɪ/) glide.',
+              examples: [
+                { phrase: 'go out', ipa: '/ɡəʊ.waʊt/', sentence: 'Do you want to go out tonight?' },
+                { phrase: 'see it', ipa: '/siː.jɪt/', sentence: 'Look closely and you will see it.' },
+                { phrase: 'do it', ipa: '/duː.wɪt/', sentence: 'You can do it if you try!' }
+              ]
+            },
+            {
+              title: '3. Consonant-to-Consonant Linking (Same/Similar Sounds)',
+              explanation: 'When a word ends with the same consonant sound that begins the next word, the sound is held slightly longer rather than pronounced twice.',
+              examples: [
+                { phrase: 'red dress', ipa: '/red.res/', sentence: 'She wore a beautiful red dress.' },
+                { phrase: 'bus stop', ipa: '/bʌs.tɒp/', sentence: 'Wait for me at the bus stop.' }
+              ]
+            }
+          ],
+          everyday: ['Look at him → /lʊ.kə.tɪm/', 'Pick it up → /pɪ.kɪ.tʌp/', 'How are you? → /haʊ.wɑː.juː/', 'A cup of tea → /ə.kʌ.pəv.tiː/']
+        }
+      },
+
+      elision: {
+        key: 'elision',
+        name: 'Elision',
+        badgeColor: 'bg-purple-100 text-purple-700 border-purple-200',
+        accentBg: 'bg-purple-50',
+        accentBorder: 'border-purple-200',
+        cardDesc: 'Leaving out certain sounds when speaking naturally.',
+        step1: {
+          carefulText: 'Next. Week. Must. Be. Better.',
+          naturalText: 'Next week must be better.',
+          highlightHTML: `
+            <div class="flex flex-wrap items-center justify-center gap-2 text-lg md:text-xl font-bold text-slate-800 my-3">
+              <span class="px-3 py-1 rounded-xl bg-purple-100 text-purple-900">Nex<span class="line-through text-rose-500 opacity-75">t</span> week</span>
+              <span class="px-3 py-1 rounded-xl bg-purple-100 text-purple-900">mus<span class="line-through text-rose-500 opacity-75">t</span> be</span>
+              <span class="text-slate-400 mx-1">→</span>
+              <span class="px-3.5 py-1 rounded-xl bg-purple-600 text-white shadow-sm">/neks wiːk mʌs biː/</span>
+            </div>
+          `,
+          comparison: [
+            'In Version 1, every /t/ sound is sharply released before the next consonant.',
+            'In Version 2, the /t/ sounds in "next" and "must" disappear because they sit trapped between two other consonants.',
+            'Dropping difficult middle consonants saves tongue movement and keeps speech fast and natural.'
+          ]
+        },
+        step2: {
+          definition: 'Elision is the omission (disappearance) of one or more sounds—most commonly /t/, /d/, or unstressed schwa /ə/ vowels—in fast, everyday spoken English.',
+          types: [
+            {
+              title: '1. Disappearing /t/ and /d/ in Consonant Clusters',
+              explanation: 'When /t/ or /d/ appears between two consonant sounds (C + t/d + C), native speakers almost always drop it.',
+              examples: [
+                { phrase: 'next day', ipa: '/neks deɪ/', sentence: 'We arrived in Hanoi the next day.' },
+                { phrase: 'old man', ipa: '/əʊl mæn/', sentence: 'The old man smiled warmly.' },
+                { phrase: 'most people', ipa: '/məʊs piːpəl/', sentence: 'Most people enjoy listening to music.' }
+              ]
+            },
+            {
+              title: '2. Vowel Elision (Dropping Unstressed /ə/)',
+              explanation: 'In multi-syllable words, a weak schwa /ə/ before /r/, /l/, or /n/ is often dropped, reducing the syllable count.',
+              examples: [
+                { phrase: 'chocolate', ipa: '/ˈtʃɒk.lət/', sentence: 'Would you like a piece of dark chocolate?' },
+                { phrase: 'camera', ipa: '/ˈkæm.rə/', sentence: 'Don’t forget to bring your camera.' },
+                { phrase: 'different', ipa: '/ˈdɪf.rənt/', sentence: 'Real English sounds very different from textbooks.' }
+              ]
+            },
+            {
+              title: '3. Elision of /h/ in Unstressed Pronouns',
+              explanation: 'When pronouns like "him", "her", or "he" appear in the middle of a fast phrase, the initial /h/ often vanishes.',
+              examples: [
+                { phrase: 'tell him', ipa: '/tel ɪm/', sentence: 'Please tell him I called.' },
+                { phrase: 'ask her', ipa: '/ɑːsk ər/', sentence: 'Let’s ask her for advice.' }
+              ]
+            }
+          ],
+          everyday: ['I don’t know → /aɪ dəˈnəʊ/', 'Sandwich → /ˈsæm.wɪtʃ/', 'Last night → /lɑːs naɪt/', 'Comfortable → /ˈkʌmf.tə.bəl/']
+        }
+      },
+
+      assimilation: {
+        key: 'assimilation',
+        name: 'Assimilation',
+        badgeColor: 'bg-amber-100 text-amber-800 border-amber-200',
+        accentBg: 'bg-amber-50',
+        accentBorder: 'border-amber-200',
+        cardDesc: 'Sounds changing to become more similar to nearby sounds.',
+        step1: {
+          carefulText: 'Would. You. Like. That?',
+          naturalText: 'Would you like that?',
+          highlightHTML: `
+            <div class="flex flex-wrap items-center justify-center gap-2 text-lg md:text-xl font-bold text-slate-800 my-3">
+              <span class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900">Woul<span class="text-rose-600">d</span></span>
+              <span class="text-amber-600">+</span>
+              <span class="px-3 py-1 rounded-xl bg-amber-100 text-amber-900"><span class="text-rose-600">y</span>ou</span>
+              <span class="text-slate-400 mx-1">→</span>
+              <span class="px-3.5 py-1 rounded-xl bg-amber-600 text-white shadow-sm">/wʊdʒuː/ ("Wou-joo")</span>
+            </div>
+          `,
+          comparison: [
+            'In Version 1, "Would" ends with a clear /d/ and "you" starts with a distinct /j/ sound.',
+            'In Version 2, /d/ + /j/ blend together into a single /dʒ/ sound (like the "j" in "juice").',
+            'Your mouth anticipates the next sound early, causing neighboring sounds to merge or change place of articulation.'
+          ]
+        },
+        step2: {
+          definition: 'Assimilation occurs when a sound changes its pronunciation to become more similar to a neighboring sound, making transitions easier for the tongue and lips.',
+          types: [
+            {
+              title: '1. Coalescent Assimilation (/t/ + /j/ → /tʃ/ and /d/ + /j/ → /dʒ/)',
+              explanation: 'When /t/ or /d/ meets a /j/ ("y") sound at the start of the next word, they fuse into /tʃ/ ("ch") or /dʒ/ ("j").',
+              examples: [
+                { phrase: 'nice to meet you', ipa: '/miːtʃuː/', sentence: 'It is really nice to meet you!' },
+                { phrase: 'did you', ipa: '/dɪdʒuː/', sentence: 'Did you finish your homework?' },
+                { phrase: 'what you want', ipa: '/wɒtʃuː wɒnt/', sentence: 'Tell me what you want for lunch.' }
+              ]
+            },
+            {
+              title: '2. Place Assimilation (/n/ → /m/ before /p, b, m/)',
+              explanation: 'Before bilabial sounds (/p, b, m/), a final /n/ changes into /m/ because the lips close early for the next word.',
+              examples: [
+                { phrase: 'ten boys', ipa: '/tem bɔɪz/', sentence: 'There are ten boys on the football team.' },
+                { phrase: 'green park', ipa: '/ɡriːm pɑːk/', sentence: 'We had a picnic in the green park.' },
+                { phrase: 'in Paris', ipa: '/ɪm ˈpær.ɪs/', sentence: 'My cousin lives in Paris.' }
+              ]
+            },
+            {
+              title: '3. Velar Assimilation (/n/ → /ŋ/ before /k, ɡ/)',
+              explanation: 'Before /k/ or /ɡ/, the tongue moves to the back of the mouth early, turning /n/ into /ŋ/ (the "ng" sound).',
+              examples: [
+                { phrase: 'ten girls', ipa: '/teŋ ɡɜːlz/', sentence: 'Ten girls joined the English club.' },
+                { phrase: 'in case', ipa: '/ɪŋ keɪs/', sentence: 'Take an umbrella in case it rains.' }
+              ]
+            }
+          ],
+          everyday: ['Don’t you know? → /dəʊntʃuː nəʊ/', 'Could you help? → /kʊdʒuː help/', 'Good boy → /ɡʊb bɔɪ/', 'Sandwich → /ˈsæm.wɪtʃ/']
+        }
+      },
+
+      weakforms: {
+        key: 'weakforms',
+        name: 'Weak Forms',
+        badgeColor: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+        accentBg: 'bg-emerald-50',
+        accentBorder: 'border-emerald-200',
+        cardDesc: 'Pronouncing some words with less emphasis in connected speech.',
+        step1: {
+          carefulText: 'I. Want. To. Go. For. A. Walk.',
+          naturalText: 'I want to go for a walk.',
+          highlightHTML: `
+            <div class="flex flex-wrap items-center justify-center gap-2 text-lg md:text-xl font-bold text-slate-800 my-3">
+              <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white">WANT</span>
+              <span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-sm">to /tə/</span>
+              <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white">GO</span>
+              <span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-sm">for /fər/</span>
+              <span class="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 text-sm">a /ə/</span>
+              <span class="px-2.5 py-1 rounded-xl bg-emerald-600 text-white">WALK</span>
+            </div>
+          `,
+          comparison: [
+            'In Version 1, grammar words like "to", "for", and "a" receive full, heavy vowel sounds.',
+            'In Version 2, content words (WANT, GO, WALK) stay loud and clear, while grammar words shrink into quick schwa /ə/ sounds.',
+            'English is a stress-timed language: weak forms create the natural rhythm and melody of spoken English.'
+          ]
+        },
+        step2: {
+          definition: 'Weak forms are the reduced, unstressed pronunciations of common function (grammar) words—such as prepositions, articles, auxiliary verbs, and conjunctions—usually using the schwa sound /ə/.',
+          types: [
+            {
+              title: '1. Prepositions & Articles (to, for, of, a, the)',
+              explanation: 'When unstressed in a sentence, their full vowels reduce to a very short, relaxed /ə/ sound.',
+              examples: [
+                { phrase: 'a cup of tea', ipa: '/ə kʌp əv tiː/', sentence: 'Would you like a cup of tea?' },
+                { phrase: 'go to school', ipa: '/ɡəʊ tə skuːl/', sentence: 'Children go to school at seven.' },
+                { phrase: 'wait for me', ipa: '/weɪt fə miː/', sentence: 'Please wait for me outside.' }
+              ]
+            },
+            {
+              title: '2. Auxiliary Verbs (can, do, have, was, were)',
+              explanation: 'Unless at the very end of a sentence or emphasized, helping verbs are spoken softly and quickly.',
+              examples: [
+                { phrase: 'I can swim', ipa: '/aɪ kən swɪm/', sentence: 'I can swim quite fast.' },
+                { phrase: 'What do you think?', ipa: '/wɒt də jə θɪŋk/', sentence: 'What do you think about this idea?' },
+                { phrase: 'They were late', ipa: '/ðeɪ wə leɪt/', sentence: 'They were late because of traffic.' }
+              ]
+            },
+            {
+              title: '3. Conjunctions & Pronouns (and, but, that, you)',
+              explanation: 'Connecting words like "and" often reduce to /ən/ or simply /n/, while "you" reduces to /jə/.',
+              examples: [
+                { phrase: 'fish and chips', ipa: '/fɪʃ ən tʃɪps/', sentence: 'Fish and chips is a classic British dish.' },
+                { phrase: 'see you soon', ipa: '/siː jə suːn/', sentence: 'Take care and see you soon!' }
+              ]
+            }
+          ],
+          everyday: ['Rock and roll → /rɒk ən rəʊl/', 'I have to go → /aɪ həf tə ɡəʊ/', 'As soon as possible → /əz suːn əz ˈpɒs.ə.bəl/', 'Bread and butter → /bred ən ˈbʌt.ər/']
+        }
+      }
+    };
+
+    /* 24 Feature Practice Questions (6 per feature) */
+    const FEATURE_PRACTICE_QUESTIONS = {
+      linking: [
+        {
+          id: 'fp-link-1',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'Turn on the radio.',
+          prompt: 'Listen to "Turn on the radio." How do the first two words connect?',
+          options: [
+            'The /n/ in "Turn" links to the /ɒ/ in "on" (/tɜː.nɒn/)',
+            'The /n/ in "Turn" is completely deleted',
+            'A /w/ sound is added between "Turn" and "on"'
+          ],
+          correctIndex: 0,
+          explanation: 'Consonant-to-vowel linking: the final /n/ of "Turn" connects smoothly to the initial vowel /ɒ/ of "on".'
+        },
+        {
+          id: 'fp-link-2',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'Please go inside now.',
+          prompt: 'Which extra glide sound links "go" and "inside" in natural speech?',
+          options: [
+            'A gentle /w/ sound (/ɡəʊ.wɪnˈsaɪd/)',
+            'A sharp /t/ sound (/ɡəʊ.tɪnˈsaɪd/)',
+            'A /r/ sound (/ɡəʊ.rɪnˈsaɪd/)'
+          ],
+          correctIndex: 0,
+          explanation: 'Because "go" ends with the rounded vowel /əʊ/ and "inside" starts with /ɪ/, a natural /w/ glide links them.'
+        },
+        {
+          id: 'fp-link-3',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'I can see everything clearly.',
+          prompt: 'How do "see" and "everything" link together?',
+          options: [
+            'With a light /j/ glide (/siː.ˈjev.ri.θɪŋ/)',
+            'With a /w/ glide (/siː.ˈwev.ri.θɪŋ/)',
+            'By dropping the /iː/ vowel completely'
+          ],
+          correctIndex: 0,
+          explanation: 'After spread front vowels like /iː/ in "see", speakers naturally insert a /j/ glide before the next vowel.'
+        },
+        {
+          id: 'fp-link-4',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'Pick up your bag.',
+          prompt: 'Which phonetic transcription best represents "Pick up"?',
+          options: [
+            '/pɪ.kʌp/',
+            '/pɪ.wʌp/',
+            '/pɪ.tʌp/'
+          ],
+          correctIndex: 0,
+          explanation: 'The final /k/ in "Pick" moves forward to start the second syllable: /pɪ.kʌp/.'
+        },
+        {
+          id: 'fp-link-5',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'She bought a black cat.',
+          prompt: 'What happens between "black" and "cat"?',
+          options: [
+            'The two /k/ sounds merge into one prolonged /k/ sound',
+            'Both /k/ sounds disappear completely',
+            'A schwa /ə/ is inserted between them'
+          ],
+          correctIndex: 0,
+          explanation: 'Identical consonant linking: when two identical consonants meet (/k/ + /k/), they are articulated as one longer sound.'
+        },
+        {
+          id: 'fp-link-6',
+          feature: 'linking',
+          source: 'Learn: Linking Practice',
+          audioText: 'Take it easy today.',
+          prompt: 'Identify the linked phrase in "Take it easy today."',
+          options: [
+            'Take it easy (/teɪ.kɪ.ˈtiː.zi/)',
+            'easy today (/iː.zi.tə.deɪ/)',
+            'No linking occurs in this sentence'
+          ],
+          correctIndex: 0,
+          explanation: 'Both "Take + it" (/k/ + /ɪ/) and "it + easy" (/t/ + /iː/) demonstrate consonant-to-vowel linking.'
+        }
+      ],
+
+      elision: [
+        {
+          id: 'fp-elis-1',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'We met last week at the cafe.',
+          prompt: 'Which sound disappears in the phrase "last week"?',
+          options: [
+            'The /t/ at the end of "last" (/lɑːs wiːk/)',
+            'The /w/ at the start of "week"',
+            'The /s/ in "last"'
+          ],
+          correctIndex: 0,
+          explanation: 'Because /t/ sits between two consonants (/s/ and /w/), it is dropped through consonant cluster elision.'
+        },
+        {
+          id: 'fp-elis-2',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'He is my best friend.',
+          prompt: 'How do native speakers naturally pronounce "best friend"?',
+          options: [
+            '/bes frend/ (the /t/ is omitted)',
+            '/bestə frend/ (a vowel is added)',
+            '/be frend/ (both /s/ and /t/ are omitted)'
+          ],
+          correctIndex: 0,
+          explanation: 'In "best friend", /t/ is trapped between /s/ and /f/, so speakers drop the /t/ for smoother flow.'
+        },
+        {
+          id: 'fp-elis-3',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'Give him the keys please.',
+          prompt: 'What happens to "him" in fast natural speech?',
+          options: [
+            'The initial /h/ drops, sounding like /ɡɪ.vɪm/',
+            'The /m/ drops, sounding like /ɡɪv hɪ/',
+            'The /v/ drops, sounding like /ɡɪ hɪm/'
+          ],
+          correctIndex: 0,
+          explanation: 'Unstressed pronouns like "him" often lose their initial /h/ and link to the preceding consonant.'
+        },
+        {
+          id: 'fp-elis-4',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'This sofa is very comfortable.',
+          prompt: 'Why does "comfortable" often sound like 3 syllables (/ˈkʌmf.tə.bəl/) instead of 4?',
+          options: [
+            'Vowel elision drops the weak schwa sound before /r/',
+            'The /m/ sound is removed',
+            'The ending "-ble" is not pronounced'
+          ],
+          correctIndex: 0,
+          explanation: 'Vowel elision removes the unstressed /ə/ after /f/, shortening the word from 4 syllables to 3.'
+        },
+        {
+          id: 'fp-elis-5',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'Stand back from the yellow line.',
+          prompt: 'Which consonant is elided in "Stand back"?',
+          options: [
+            'The /d/ in "Stand" (/stæn bæk/)',
+            'The /b/ in "back"',
+            'The /n/ in "Stand"'
+          ],
+          correctIndex: 0,
+          explanation: 'The /d/ in "Stand" sits between /n/ and /b/, making it a prime target for elision.'
+        },
+        {
+          id: 'fp-elis-6',
+          feature: 'elision',
+          source: 'Learn: Elision Practice',
+          audioText: 'I love eating dark chocolate.',
+          prompt: 'How is "chocolate" pronounced in natural British and American English?',
+          options: [
+            '/ˈtʃɒk.lət/ (2 syllables, middle vowel elided)',
+            '/ˈtʃɒ.kə.leɪt/ (3 full syllables)',
+            '/ˈkɒk.lət/ (initial sound changed)'
+          ],
+          correctIndex: 0,
+          explanation: 'The middle unstressed vowel disappears completely, leaving two syllables: /ˈtʃɒk.lət/.'
+        }
+      ],
+
+      assimilation: [
+        {
+          id: 'fp-assim-1',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'Did you enjoy the movie?',
+          prompt: 'What sound change occurs in "Did you"?',
+          options: [
+            '/d/ + /j/ blend into /dʒ/ (/dɪdʒuː/)',
+            '/d/ + /j/ blend into /tʃ/ (/dɪtʃuː/)',
+            'Both /d/ and /j/ disappear'
+          ],
+          correctIndex: 0,
+          explanation: 'Coalescent assimilation: /d/ + /j/ fuse together into the postalveolar affricate /dʒ/.'
+        },
+        {
+          id: 'fp-assim-2',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'What did you say?',
+          prompt: 'Which sound is produced when "What" (/t/) meets "you" (/j/) in "What you"?',
+          options: [
+            '/tʃ/ as in "church" (/wɒtʃuː/)',
+            '/dʒ/ as in "judge" (/wɒdʒuː/)',
+            '/ʃ/ as in "shoe" (/wɒʃuː/)'
+          ],
+          correctIndex: 0,
+          explanation: 'Voiceless /t/ + /j/ coalesce into the voiceless /tʃ/ sound.'
+        },
+        {
+          id: 'fp-assim-3',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'There are ten percent left.',
+          prompt: 'How does the final /n/ in "ten" change before "percent" (/p/)?',
+          options: [
+            'It changes to /m/ (/tem pəˈsent/)',
+            'It changes to /ŋ/ (/teŋ pəˈsent/)',
+            'It changes to /l/ (/tel pəˈsent/)'
+          ],
+          correctIndex: 0,
+          explanation: 'Because /p/ requires closing both lips, the tongue-tip /n/ assimilates to the bilabial /m/.'
+        },
+        {
+          id: 'fp-assim-4',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'Bring a coat in case it gets cold.',
+          prompt: 'How does "in case" change in natural connected speech?',
+          options: [
+            '/n/ becomes /ŋ/ before /k/ (/ɪŋ keɪs/)',
+            '/n/ becomes /m/ before /k/ (/ɪm keɪs/)',
+            '/k/ becomes /ɡ/ (/ɪn ɡeɪs/)'
+          ],
+          correctIndex: 0,
+          explanation: 'Velar assimilation: before the back-of-mouth /k/ sound, /n/ shifts backward to /ŋ/.'
+        },
+        {
+          id: 'fp-assim-5',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'It is very nice to meet you.',
+          prompt: 'Why does "meet you" sound like "mee-choo"?',
+          options: [
+            'Final /t/ and initial /j/ assimilate into /tʃ/',
+            'The word "you" is completely deleted',
+            'The vowel /iː/ changes to /uː/'
+          ],
+          correctIndex: 0,
+          explanation: 'When /t/ is followed immediately by /j/, the two sounds merge into /tʃ/.'
+        },
+        {
+          id: 'fp-assim-6',
+          feature: 'assimilation',
+          source: 'Learn: Assimilation Practice',
+          audioText: 'He is a very good boy.',
+          prompt: 'In rapid speech, how can "good boy" assimilate?',
+          options: [
+            '/d/ changes toward /b/ (/ɡʊb bɔɪ/)',
+            '/b/ changes to /t/ (/ɡʊd tɔɪ/)',
+            '/d/ changes to /k/ (/ɡʊk bɔɪ/)'
+          ],
+          correctIndex: 0,
+          explanation: 'Anticipating the bilabial /b/ in "boy", the /d/ in "good" assimilates to /b/.'
+        }
+      ],
+
+      weakforms: [
+        {
+          id: 'fp-weak-1',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'I want a glass of water.',
+          prompt: 'How is the word "of" pronounced in natural connected speech here?',
+          options: [
+            '/əv/ using a weak schwa vowel',
+            '/ɒf/ with a strong stressed vowel',
+            '/oʊv/ with a long diphthong'
+          ],
+          correctIndex: 0,
+          explanation: 'Prepositions like "of" are unstressed function words and reduce to /əv/.'
+        },
+        {
+          id: 'fp-weak-2',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'She can play the piano well.',
+          prompt: 'How does "can" sound in this positive statement?',
+          options: [
+            '/kən/ (short, unstressed weak form)',
+            '/kæn/ (loud, stressed strong form)',
+            '/kɑːn/ (long vowel form)'
+          ],
+          correctIndex: 0,
+          explanation: 'In the middle of a sentence, modal verb "can" reduces to /kən/ so "play" and "piano" stand out.'
+        },
+        {
+          id: 'fp-weak-3',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'We ordered fish and chips.',
+          prompt: 'How is "and" typically pronounced in "fish and chips"?',
+          options: [
+            '/ən/ or /n/ (weak reduced form)',
+            '/ænd/ with heavy emphasis',
+            '/eɪnd/ with a long vowel'
+          ],
+          correctIndex: 0,
+          explanation: 'Conjunction "and" almost always reduces to /ən/ or syllabic /n/ in everyday phrases.'
+        },
+        {
+          id: 'fp-weak-4',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'This gift is for you.',
+          prompt: 'Which pronunciation represents the weak form of "for" in "for you"?',
+          options: [
+            '/fə/ (or /fər/ before a vowel)',
+            '/fɔː/ with full length and stress',
+            '/fʊər/ with a triphthong'
+          ],
+          correctIndex: 0,
+          explanation: 'Preposition "for" reduces to /fə/ in unstressed positions.'
+        },
+        {
+          id: 'fp-weak-5',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'They were happy to help.',
+          prompt: 'Which two words are pronounced in their weak forms in "They were happy to help"?',
+          options: [
+            '"were" (/wə/) and "to" (/tə/)',
+            '"happy" and "help"',
+            '"They" and "happy"'
+          ],
+          correctIndex: 0,
+          explanation: 'Auxiliary "were" and particle "to" are function words that weaken to /wə/ and /tə/, while content words "happy" and "help" carry the stress.'
+        },
+        {
+          id: 'fp-weak-6',
+          feature: 'weakforms',
+          source: 'Learn: Weak Forms Practice',
+          audioText: 'What do you want to eat?',
+          prompt: 'How do native speakers say "do you" in fast conversation?',
+          options: [
+            '/də jə/ (both words reduced)',
+            '/duː juː/ (both words heavily stressed)',
+            '/daɪ jaɪ/ (vowels lengthened)'
+          ],
+          correctIndex: 0,
+          explanation: 'Both "do" and "you" weaken to schwa forms (/də jə/) in rapid questions.'
+        }
+      ]
+    };
+
+    /* ============================================================================
+       4. PRACTICE LEVELS BANK (120 UNIQUE QUESTIONS: 3 LEVELS x 4 EXERCISES x 10 Qs)
+       Completely distinct from the Learn section!
+       ============================================================================ */
+    const PRACTICE_LEVELS_DATA = (() => {
+      // LEVEL 1: Full Visual Cues (Audio + Transcript + IPA, 3 options, 40 unique questions)
+      const level1Items = [
+        // Exercise 1 (10 Qs)
+        { f: 'linking', t: 'Put it on the table.', ipa: '/pʊ.tɪ.tɒn ðə ˈteɪ.bəl/', q: 'Which sounds connect in "Put it on"?', opts: ['/t/ + /ɪ/ and /t/ + /ɒ/', '/p/ + /ʊ/ only', '/ð/ + /ə/ only'], exp: 'The final /t/ in "Put" links to "it", and the /t/ in "it" links to "on".' },
+        { f: 'elision', t: 'She is the best player here.', ipa: '/ʃiːz ðə bes ˈpleɪ.ər hɪər/', q: 'Which sound disappears in "best player"?', opts: ['The /t/ in "best"', 'The /p/ in "player"', 'The /s/ in "best"'], exp: 'The /t/ in "best" is trapped between /s/ and /p/, so it is omitted.' },
+        { f: 'assimilation', t: 'Can you help me carry this?', ipa: '/kən jə help mi ˈkæ.ri ðɪs/', q: 'What happens to "Can" before "you" in fast speech?', opts: ['"Can" weakens to /kən/', '"Can" becomes /kæm/', '"you" is deleted'], exp: 'Unstressed modal "Can" reduces to /kən/ while "you" reduces to /jə/.' },
+        { f: 'weakforms', t: 'We stayed at a small hotel.', ipa: '/wi steɪd ə.tə smɔːl həʊˈtel/', q: 'How are "at" and "a" pronounced in "at a"?', opts: ['Weakened and linked as /ə.tə/', 'Both stressed as /æt eɪ/', 'Omitted completely'], exp: 'Both "at" (/ət/) and "a" (/ə/) weaken to schwa and link together.' },
+        { f: 'linking', t: 'Leave an orange on the plate.', ipa: '/liː.və.ˈnɒ.rɪndʒ ɒn ðə pleɪt/', q: 'How do "Leave an orange" connect?', opts: ['/v/ links to /ə/, and /n/ links to /ɒ/', 'With two /w/ glides', 'With glottal stops between words'], exp: 'Consonant-to-vowel linking connects "Leave‿an‿orange" seamlessly.' },
+        { f: 'assimilation', t: 'I bet you passed the exam!', ipa: '/aɪ betʃuː pɑːst ði ɪɡˈzæm/', q: 'Which sounds merge in "bet you"?', opts: ['/t/ + /j/ → /tʃ/', '/b/ + /e/ → /p/', '/t/ + /p/ → /k/'], exp: 'Coalescent assimilation turns /t/ + /j/ into /tʃ/ ("be-choo").' },
+        { f: 'elision', t: 'We walked past the old bridge.', ipa: '/wi wɔːkt pɑːs ði əʊl brɪdʒ/', q: 'Which consonant is dropped in "old bridge"?', opts: ['The /d/ in "old"', 'The /b/ in "bridge"', 'The /l/ in "old"'], exp: 'The /d/ sits between /l/ and /b/, so it is elided in connected speech.' },
+        { f: 'weakforms', t: 'Send a message to Sarah.', ipa: '/send ə ˈme.sɪdʒ tə ˈseə.rə/', q: 'How is "to" pronounced in "to Sarah"?', opts: ['/tə/ with a weak schwa', '/tuː/ with a long vowel', '/tɔː/ with heavy stress'], exp: 'Preposition "to" before a consonant weakens to /tə/.' },
+        { f: 'linking', t: 'Who is knocking at the door?', ipa: '/huː.wɪz ˈnɒ.kɪŋ ət ðə dɔːr/', q: 'What links "Who" and "is"?', opts: ['A /w/ glide (/huː.wɪz/)', 'A /j/ glide (/huː.jɪz/)', 'A /t/ sound (/huː.tɪz/)'], exp: 'Rounded vowel /uː/ glides smoothly into /ɪ/ via a /w/ sound.' },
+        { f: 'assimilation', t: 'Please hand me that blue pen.', ipa: '/pliːz hæm mi ðæt bluː pen/', q: 'How does "hand me" assimilate in rapid speech?', opts: ['/d/ drops and /n/ becomes /m/ (/hæm mi/)', '/m/ becomes /n/ (/hænd ni/)', '/h/ is deleted'], exp: 'After /d/ elides, /n/ assimilates to /m/ before the bilabial /m/ in "me".' },
+
+        // Exercise 2 (10 Qs)
+        { f: 'linking', t: 'Try again tomorrow morning.', ipa: '/traɪ.jəˈɡen təˈmɒ.rəʊ ˈmɔː.nɪŋ/', q: 'Which glide links "Try" and "again"?', opts: ['A /j/ glide (/traɪ.jəˈɡen/)', 'A /w/ glide (/traɪ.wəˈɡen/)', 'A /k/ sound'], exp: 'The diphthong /aɪ/ ends high in the front, creating a natural /j/ glide.' },
+        { f: 'elision', t: 'My camera battery died.', ipa: '/maɪ ˈkæm.rə ˈbæ.tri daɪd/', q: 'Which word loses a middle schwa syllable?', opts: ['"camera" (/ˈkæm.rə/)', '"died" (/daɪd/)', '"my" (/maɪ/)'], exp: 'The unstressed vowel in "camera" elides, making it two syllables.' },
+        { f: 'assimilation', t: 'Could you pass the salt?', ipa: '/kʊdʒuː pɑːs ðə sɒlt/', q: 'Which sounds fuse in "Could you"?', opts: ['/d/ + /j/ → /dʒ/', '/k/ + /ʊ/ → /ɡ/', '/s/ + /ð/ → /z/'], exp: 'Final /d/ + initial /j/ coalesce into /dʒ/ ("Cou-joo").' },
+        { f: 'weakforms', t: 'He bought bread and cheese.', ipa: '/hi bɔːt bred ən tʃiːz/', q: 'How is "and" reduced in "bread and cheese"?', opts: ['/ən/ (weak form)', '/ænd/ (strong form)', '/eɪnd/ (stressed)'], exp: 'Unstressed conjunction "and" reduces to /ən/.' },
+        { f: 'linking', t: 'Keep away from the edge.', ipa: '/kiː.pəˈweɪ frəm ði edʒ/', q: 'How do "Keep" and "away" connect?', opts: ['The /p/ in "Keep" links to /ə/ in "away"', 'The /p/ is dropped completely', 'A /w/ is added after "Keep"'], exp: 'Consonant /p/ attaches to the initial vowel /ə/ of "away".' },
+        { f: 'elision', t: 'Let us ask him right now.', ipa: '/lets ˈɑː.skɪm raɪt naʊ/', q: 'What happens to "him" in "ask him"?', opts: ['Initial /h/ drops and /k/ links to /ɪm/', 'The whole word "him" disappears', '/s/ in "ask" disappears'], exp: 'Elision of /h/ lets "ask" and "him" merge into /ˈɑː.skɪm/.' },
+        { f: 'assimilation', t: 'She wore a green blouse.', ipa: '/ʃi wɔː.rə ɡriːm blaʊz/', q: 'How does "green" change before "blouse"?', opts: ['/n/ becomes /m/ (/ɡriːm blaʊz/)', '/n/ becomes /ŋ/ (/ɡriːŋ blaʊz/)', '/ɡ/ becomes /k/'], exp: 'Before bilabial /b/, /n/ shifts to bilabial /m/.' },
+        { f: 'weakforms', t: 'They have gone to London.', ipa: '/ðeɪ həv ɡɒn tə ˈlʌn.dən/', q: 'How is auxiliary "have" pronounced here?', opts: ['Weakened to /həv/ or /əv/', 'Stressed as /hæv/', 'Pronounced /hɑːv/'], exp: 'Auxiliary verbs like "have" reduce to /həv/ in neutral statements.' },
+        { f: 'linking', t: 'She ate two apples.', ipa: '/ʃi eɪt tuː.ˈwæ.pəlz/', q: 'What links "two" and "apples"?', opts: ['A /w/ glide (/tuː.ˈwæ.pəlz/)', 'A /j/ glide (/tuː.ˈjæ.pəlz/)', 'A /t/ insertion'], exp: 'Rounded vowel /uː/ introduces a /w/ glide before /æ/.' },
+        { f: 'elision', t: 'It was a cold winter night.', ipa: '/ɪt wə.zə kəʊl ˈwɪn.tə naɪt/', q: 'Which sound is elided in "cold winter"?', opts: ['The /d/ in "cold"', 'The /w/ in "winter"', 'The /k/ in "cold"'], exp: 'The /d/ between /l/ and /w/ is dropped in fluent speech.' },
+
+        // Exercise 3 (10 Qs)
+        { f: 'assimilation', t: 'Don’t you agree with me?', ipa: '/dəʊntʃuː əˈɡriː wɪð mi/', q: 'What happens in "Don’t you"?', opts: ['/t/ + /j/ coalesce into /tʃ/', '/n/ + /t/ become /d/', '/j/ becomes /w/'], exp: 'The final /t/ of "Don’t" and /j/ of "you" fuse into /tʃ/.' },
+        { f: 'linking', t: 'Fill in the blank spaces.', ipa: '/fɪ.lɪn ðə blæŋk ˈspeɪ.sɪz/', q: 'How do "Fill" and "in" connect?', opts: ['/l/ links to /ɪ/ (/fɪ.lɪn/)', '/l/ disappears (/fɪ.ɪn/)', 'A /w/ is added'], exp: 'Final /l/ in "Fill" links smoothly to the vowel /ɪ/ in "in".' },
+        { f: 'weakforms', t: 'I was waiting for the bus.', ipa: '/aɪ wəz ˈweɪ.tɪŋ fə ðə bʌs/', q: 'How are "was" and "for" pronounced?', opts: ['Weak forms /wəz/ and /fə/', 'Strong forms /wɒz/ and /fɔː/', 'Completely silent'], exp: 'Both "was" and "for" reduce to schwa forms in unstressed positions.' },
+        { f: 'elision', t: 'That is the worst part.', ipa: '/ðæts ðə wɜːs pɑːt/', q: 'Which sound disappears in "worst part"?', opts: ['The /t/ in "worst"', 'The /p/ in "part"', 'The /s/ in "worst"'], exp: 'Consonant cluster elision removes /t/ between /s/ and /p/.' },
+        { f: 'linking', t: 'Come over at seven.', ipa: '/kʌ.ˈməʊ.və.rət ˈse.vən/', q: 'Which consonants link across words in "Come over at"?', opts: ['/m/ links to /əʊ/, and /r/ links to /ə/', 'Only /t/ links to /s/', 'No linking occurs'], exp: 'Both "Come‿over" and linking-R "over‿at" connect the phrase.' },
+        { f: 'assimilation', t: 'We met in Korea last year.', ipa: '/wi met ɪŋ kəˈriː.ə lɑːstʃɪər/', q: 'How does "in Korea" assimilate?', opts: ['/n/ changes to /ŋ/ before /k/ (/ɪŋ kəˈriː.ə/)', '/n/ changes to /m/', '/k/ changes to /t/'], exp: 'Velar /k/ pulls the preceding /n/ to the back of the mouth as /ŋ/.' },
+        { f: 'weakforms', t: 'You must tell her the truth.', ipa: '/jə məs ˈte.lər ðə truːθ/', q: 'How is "must" pronounced in "You must tell"?', opts: ['Weakened to /məs/', 'Stressed as /mʌst/', 'Pronounced /muːst/'], exp: 'Modal "must" weakens to /məs/ (with /t/ also elided before /t/).' },
+        { f: 'elision', t: 'We had a family dinner.', ipa: '/wi hæ.də ˈfæm.li ˈdɪ.nər/', q: 'How many syllables does "family" have in fast speech?', opts: ['2 syllables (/ˈfæm.li/) via vowel elision', '4 syllables', '1 syllable'], exp: 'The unstressed middle vowel drops, reducing "family" to /ˈfæm.li/.' },
+        { f: 'linking', t: 'Stay on the main road.', ipa: '/steɪ.jɒn ðə meɪn rəʊd/', q: 'What links "Stay" and "on"?', opts: ['A /j/ glide (/steɪ.jɒn/)', 'A /w/ glide (/steɪ.wɒn/)', 'A /r/ sound'], exp: 'The diphthong /eɪ/ transitions into /ɒ/ with a light /j/ glide.' },
+        { f: 'assimilation', t: 'I got your message yesterday.', ipa: '/aɪ ɡɒtʃə ˈme.sɪdʒ ˈjes.tə.deɪ/', q: 'What sound change occurs in "got your"?', opts: ['/t/ + /j/ → /tʃ/ (/ɡɒtʃə/)', '/ɡ/ + /ɒ/ → /k/', '/t/ is completely silent'], exp: 'Coalescent assimilation turns "got + your" into /ɡɒtʃə/.' },
+
+        // Exercise 4 (10 Qs)
+        { f: 'weakforms', t: 'She is older than me.', ipa: '/ʃiː.ˈzəʊl.də ðən mi/', q: 'How is "than" pronounced in comparisons?', opts: ['Weak form /ðən/', 'Strong form /ðæn/', 'Long form /ðɑːn/'], exp: 'Comparative particle "than" almost always weakens to /ðən/.' },
+        { f: 'linking', t: 'Drop it in the bin.', ipa: '/drɒ.pɪ.tɪn ðə bɪn/', q: 'How do the first three words "Drop it in" connect?', opts: ['/p/ links to /ɪ/, and /t/ links to /ɪ/ (/drɒ.pɪ.tɪn/)', 'Each word has a separate pause', 'A /w/ links "it" and "in"'], exp: 'Two consecutive consonant-to-vowel links merge "Drop it in" into one flow.' },
+        { f: 'elision', t: 'He found ten pounds outside.', ipa: '/hi faʊn tem paʊndz ˌaʊtˈsaɪd/', q: 'What happens to "found" before "ten"?', opts: ['The final /d/ is elided (/faʊn/)', 'The /n/ is deleted', 'The /f/ changes to /v/'], exp: 'The /d/ between /n/ and /t/ disappears in fast speech.' },
+        { f: 'assimilation', t: 'There are seven boys waiting.', ipa: '/ðeə.rə ˈse.vəm bɔɪz ˈweɪ.tɪŋ/', q: 'How does "seven" end before "boys"?', opts: ['/n/ assimilates to /m/ (/ˈse.vəm bɔɪz/)', '/n/ becomes /ŋ/', '/v/ becomes /f/'], exp: 'Bilabial /b/ causes the final /n/ of "seven" to become /m/.' },
+        { f: 'linking', t: 'Go ahead and start.', ipa: '/ɡəʊ.wəˈhed ən stɑːt/', q: 'What links "Go" and "ahead"?', opts: ['A /w/ glide (/ɡəʊ.wəˈhed/)', 'A /j/ glide (/ɡəʊ.jəˈhed/)', 'A /t/ sound'], exp: 'Rounded /əʊ/ connects to /ə/ with a /w/ glide.' },
+        { f: 'weakforms', t: 'There are plenty of seats.', ipa: '/ðeə.rə ˈplen.ti.jəv siːts/', q: 'How is "are" pronounced in "There are"?', opts: ['Weakened to /ə/ and linked via /r/', 'Stressed as /ɑːr/', 'Silent'], exp: 'Unstressed "are" reduces to /ə/ after linking-R.' },
+        { f: 'elision', t: 'Tell her to call me back.', ipa: '/ˈte.lər tə kɔːl mi bæk/', q: 'What happens to "her" in "Tell her"?', opts: ['The initial /h/ is elided (/ˈte.lər/)', 'The /r/ is dropped', 'The /l/ in "Tell" disappears'], exp: 'Dropping /h/ allows "Tell" and "her" to link smoothly.' },
+        { f: 'assimilation', t: 'What are you doing tonight?', ipa: '/wɒtʃə ˈduː.ɪŋ təˈnaɪt/', q: 'In rapid speech, "What are you" often compresses into:', opts: ['/wɒtʃə/ via /t/ + /j/ assimilation', '/wɒ.tɑː.juː/ with full stress', '/wɑː.duː/'], exp: 'After "are" reduces, /t/ + /j/ coalesce into /tʃə/ ("Whatcha").' },
+        { f: 'linking', t: 'He has a big garden.', ipa: '/hi hæ.zə bɪɡ ˈɡɑː.dən/', q: 'What happens between "big" and "garden"?', opts: ['The two /ɡ/ sounds link into one held /ɡ/', 'Both /ɡ/ sounds are deleted', 'A /j/ glide is added'], exp: 'Identical consonant linking merges /ɡ/ + /ɡ/ without releasing twice.' },
+        { f: 'weakforms', t: 'I will see you at noon.', ipa: '/aɪl siː jə.tə nuːn/', q: 'How is "you" pronounced in "see you"?', opts: ['Weakened to /jə/', 'Stressed as /juː/', 'Pronounced /jɔː/'], exp: 'Unstressed object pronoun "you" reduces to /jə/.' }
+      ];
+
+      // LEVEL 2: Partial Cues (Audio + Transcript ONLY, Clickable words, 40 unique questions)
+      const level2Items = [
+        // Exercise 1 (10 Qs)
+        { f: 'assimilation', t: 'Would you like to join us for dinner?', target: [0, 1], exp: 'The final /d/ in "Would" and initial /j/ in "you" fuse into /dʒ/ (Assimilation).' },
+        { f: 'linking', t: 'Please turn off the air conditioner.', target: [1, 2], exp: 'Consonant-to-vowel linking connects "turn" (/n/) + "off" (/ɒ/) into /tɜː.nɒf/.' },
+        { f: 'elision', t: 'We visited Hanoi last month.', target: [3, 4], exp: 'The /t/ in "last" sits between /s/ and /m/ and disappears (/lɑːs mʌnθ/) (Elision).' },
+        { f: 'weakforms', t: 'I bought a bottle of water.', target: [3, 4], exp: 'In "bottle of", "of" weakens to an unstressed schwa /əv/ (Weak Form).' },
+        { f: 'linking', t: 'You should go out while it is sunny.', target: [2, 3], exp: 'A natural /w/ glide links "go" (/əʊ/) and "out" (/aʊ/) (Vowel-to-vowel Linking).' },
+        { f: 'assimilation', t: 'It was really nice to meet you.', target: [5, 6], exp: 'Final /t/ in "meet" + initial /j/ in "you" merge into /tʃ/ ("mee-choo") (Assimilation).' },
+        { f: 'elision', t: 'She is my closest friend at university.', target: [3, 4], exp: 'The final /t/ in "closest" is omitted before /f/ in "friend" (Elision).' },
+        { f: 'weakforms', t: 'They were waiting for the train.', target: [3, 4], exp: 'Preposition "for" reduces to /fə/ before "the" (Weak Form).' },
+        { f: 'linking', t: 'Can you pick up those books?', target: [2, 3], exp: 'The final /k/ in "pick" links forward to the vowel /ʌ/ in "up" (Linking).' },
+        { f: 'assimilation', t: 'We saw ten boys playing football.', target: [2, 3], exp: 'The /n/ in "ten" changes to /m/ before the bilabial /b/ in "boys" (Assimilation).' },
+
+        // Exercise 2 (10 Qs)
+        { f: 'elision', t: 'We will talk about it next week.', target: [5, 6], exp: 'The /t/ in "next" is dropped between /s/ and /w/ (/neks wiːk/) (Elision).' },
+        { f: 'linking', t: 'I want to see it with my own eyes.', target: [3, 4], exp: 'A light /j/ glide connects "see" (/iː/) and "it" (/ɪ/) (Linking).' },
+        { f: 'assimilation', t: 'Did you hear the big news today?', target: [0, 1], exp: '/d/ in "Did" + /j/ in "you" coalesce into /dʒ/ (/dɪdʒuː/) (Assimilation).' },
+        { f: 'weakforms', t: 'She ordered fish and chips for lunch.', target: [2, 3, 4], exp: '"and" reduces to /ən/ in the set phrase "fish and chips" (Weak Form).' },
+        { f: 'linking', t: 'He woke up very early this morning.', target: [1, 2], exp: 'Final /k/ in "woke" links directly to "up" (/wəʊ.kʌp/) (Linking).' },
+        { f: 'elision', t: 'The old man sat quietly on the bench.', target: [1, 2], exp: 'The /d/ in "old" disappears before /m/ in "man" (/əʊl mæn/) (Elision).' },
+        { f: 'assimilation', t: 'Take an umbrella in case it rains.', target: [3, 4], exp: 'The /n/ in "in" assimilates to /ŋ/ before /k/ in "case" (/ɪŋ keɪs/) (Assimilation).' },
+        { f: 'weakforms', t: 'I can speak two foreign languages.', target: [0, 1], exp: 'Modal verb "can" weakens to /kən/ in positive sentences (Weak Form).' },
+        { f: 'linking', t: 'She wore a bright red dress.', target: [4, 5], exp: 'Identical consonant linking merges the /d/ of "red" and /d/ of "dress" (Linking).' },
+        { f: 'elision', t: 'Please tell him to call me later.', target: [1, 2], exp: 'The initial /h/ in "him" drops and links to "tell" (/tel ɪm/) (Elision).' },
+
+        // Exercise 3 (10 Qs)
+        { f: 'assimilation', t: 'What you need is a good rest.', target: [0, 1], exp: 'Final /t/ in "What" + /j/ in "you" blend into /tʃ/ (/wɒtʃuː/) (Assimilation).' },
+        { f: 'linking', t: 'Please fill out this short form.', target: [1, 2], exp: 'Final /l/ in "fill" connects to "out" (/fɪ.laʊt/) (Linking).' },
+        { f: 'elision', t: 'Most people love traveling abroad.', target: [0, 1], exp: 'The /t/ in "Most" disappears before /p/ in "people" (/məʊs piːpəl/) (Elision).' },
+        { f: 'weakforms', t: 'We need to leave at six.', target: [1, 2], exp: 'Particle "to" reduces to a quick schwa /tə/ in "need to" (Weak Form).' },
+        { f: 'linking', t: 'Let us do it together right now.', target: [2, 3], exp: 'A /w/ glide links "do" (/uː/) and "it" (/ɪ/) (Linking).' },
+        { f: 'assimilation', t: 'They live in Paris near the river.', target: [2, 3], exp: '/n/ in "in" changes to /m/ before bilabial /p/ in "Paris" (Assimilation).' },
+        { f: 'elision', t: 'Wait for me at the next day.', target: [5, 6], exp: 'The /t/ in "next" is dropped before /d/ in "day" (/neks deɪ/) (Elision).' },
+        { f: 'weakforms', t: 'He is taller than his brother.', target: [2, 3], exp: '"than" weakens to /ðən/ in comparative phrases (Weak Form).' },
+        { f: 'linking', t: 'Wait for me at the bus stop.', target: [5, 6], exp: 'Identical /s/ sounds link smoothly across "bus stop" (Linking).' },
+        { f: 'assimilation', t: 'Why don’t you come with us?', target: [1, 2], exp: 'Final /t/ in "don’t" + /j/ in "you" merge into /tʃ/ (Assimilation).' },
+
+        // Exercise 4 (10 Qs)
+        { f: 'linking', t: 'Look at that beautiful sunset.', target: [0, 1], exp: 'Final /k/ in "Look" links to "at" (/lʊ.kət/) (Linking).' },
+        { f: 'elision', t: 'She gave me a warm hand shake.', target: [5, 6], exp: 'The /d/ in "hand" elides between /n/ and /ʃ/ (Elision).' },
+        { f: 'assimilation', t: 'I will let you know tomorrow.', target: [2, 3], exp: '/t/ in "let" + /j/ in "you" coalesce into /tʃ/ ("le-choo") (Assimilation).' },
+        { f: 'weakforms', t: 'A cup of coffee wakes me up.', target: [1, 2], exp: '"of" weakens to /əv/ in "cup of" (Weak Form).' },
+        { f: 'linking', t: 'How are you feeling today?', target: [0, 1], exp: 'A /w/ glide links "How" (/aʊ/) and "are" (/ɑː/) (Linking).' },
+        { f: 'elision', t: 'I saw her at the library.', target: [1, 2], exp: 'Initial /h/ in "her" drops in rapid speech (/sɔː ər/) (Elision).' },
+        { f: 'assimilation', t: 'Seven girls entered the classroom.', target: [0, 1], exp: '/n/ in "Seven" shifts to /ŋ/ before /ɡ/ in "girls" (Assimilation).' },
+        { f: 'weakforms', t: 'They have finished their project.', target: [0, 1], exp: 'Auxiliary "have" weakens to /həv/ or /əv/ (Weak Form).' },
+        { f: 'linking', t: 'Come in and take a seat.', target: [0, 1], exp: 'Final /m/ in "Come" links to "in" (/kʌ.mɪn/) (Linking).' },
+        { f: 'elision', t: 'Stand back from the edge please.', target: [0, 1], exp: 'The /d/ in "Stand" disappears before /b/ in "back" (Elision).' }
+      ];
+
+      // LEVEL 3: Audio Only (No transcript/IPA before answering; user types exact connected phrase; 40 unique questions)
+      const level3Items = [
+        // Exercise 1 (10 Qs)
+        { f: 'assimilation', audio: 'Would you like some tea?', answer: 'would you', full: 'Would you like some tea?', exp: '/d/ + /j/ merge into /dʒ/ in "Would you" (Assimilation).' },
+        { f: 'linking', audio: 'Please turn off the lights.', answer: 'turn off', full: 'Please turn off the lights.', exp: 'Consonant /n/ links to vowel /ɒ/ in "turn off" (Linking).' },
+        { f: 'elision', audio: 'See you next week!', answer: 'next week', full: 'See you next week!', exp: 'The /t/ in "next" is dropped before /w/ in "week" (Elision).' },
+        { f: 'weakforms', audio: 'I want a cup of tea.', answer: 'cup of', full: 'I want a cup of tea.', exp: '"of" weakens to /əv/ in "cup of" (Weak Form).' },
+        { f: 'assimilation', audio: 'It is nice to meet you.', answer: 'meet you', full: 'It is nice to meet you.', exp: '/t/ + /j/ coalesce into /tʃ/ in "meet you" (Assimilation).' },
+        { f: 'linking', audio: 'Wake up right now!', answer: 'wake up', full: 'Wake up right now!', exp: 'Final /k/ links to /ʌ/ in "wake up" (Linking).' },
+        { f: 'elision', audio: 'He is my best friend.', answer: 'best friend', full: 'He is my best friend.', exp: 'The /t/ in "best" disappears before /f/ in "friend" (Elision).' },
+        { f: 'weakforms', audio: 'We ordered fish and chips.', answer: 'fish and chips', full: 'We ordered fish and chips.', exp: '"and" reduces to /ən/ in "fish and chips" (Weak Form).' },
+        { f: 'linking', audio: 'Do you want to go out?', answer: 'go out', full: 'Do you want to go out?', exp: 'A /w/ glide links "go" and "out" (Linking).' },
+        { f: 'assimilation', audio: 'Did you finish your work?', answer: 'did you', full: 'Did you finish your work?', exp: '/d/ + /j/ fuse into /dʒ/ in "Did you" (Assimilation).' },
+
+        // Exercise 2 (10 Qs)
+        { f: 'linking', audio: 'Please pick it up.', answer: 'pick it up', full: 'Please pick it up.', exp: 'Consonant-to-vowel linking connects "pick‿it‿up" (Linking).' },
+        { f: 'elision', audio: 'We met last night.', answer: 'last night', full: 'We met last night.', exp: 'The /t/ in "last" drops before /n/ in "night" (Elision).' },
+        { f: 'assimilation', audio: 'Could you help me?', answer: 'could you', full: 'Could you help me?', exp: '/d/ + /j/ blend into /dʒ/ in "Could you" (Assimilation).' },
+        { f: 'weakforms', audio: 'Wait for me outside.', answer: 'for me', full: 'Wait for me outside.', exp: '"for" reduces to /fə/ before "me" (Weak Form).' },
+        { f: 'linking', audio: 'Check it out right now.', answer: 'check it out', full: 'Check it out right now.', exp: '/k/ links to /ɪ/ and /t/ links to /aʊ/ in "Check it out" (Linking).' },
+        { f: 'elision', audio: 'Please tell him the truth.', answer: 'tell him', full: 'Please tell him the truth.', exp: 'Initial /h/ drops in "him", linking to "tell" (Elision).' },
+        { f: 'assimilation', audio: 'Take a coat in case it rains.', answer: 'in case', full: 'Take a coat in case it rains.', exp: '/n/ assimilates to /ŋ/ before /k/ in "in case" (Assimilation).' },
+        { f: 'weakforms', audio: 'I have to go now.', answer: 'have to', full: 'I have to go now.', exp: '"have to" weakens to /həf tə/ (Weak Form).' },
+        { f: 'linking', audio: 'Look at that cute dog.', answer: 'look at', full: 'Look at that cute dog.', exp: 'Final /k/ links to /ə/ in "look at" (Linking).' },
+        { f: 'elision', audio: 'The old man smiled.', answer: 'old man', full: 'The old man smiled.', exp: 'The /d/ in "old" elides before /m/ in "man" (Elision).' },
+
+        // Exercise 3 (10 Qs)
+        { f: 'assimilation', audio: 'What you want is here.', answer: 'what you', full: 'What you want is here.', exp: '/t/ + /j/ merge into /tʃ/ in "What you" (Assimilation).' },
+        { f: 'linking', audio: 'Come in and sit down.', answer: 'come in', full: 'Come in and sit down.', exp: 'Final /m/ links to /ɪ/ in "Come in" (Linking).' },
+        { f: 'elision', audio: 'Most people agree with that.', answer: 'most people', full: 'Most people agree with that.', exp: 'The /t/ in "Most" drops before /p/ in "people" (Elision).' },
+        { f: 'weakforms', audio: 'She is older than me.', answer: 'than me', full: 'She is older than me.', exp: '"than" reduces to /ðən/ in "than me" (Weak Form).' },
+        { f: 'linking', audio: 'She ate an apple.', answer: 'an apple', full: 'She ate an apple.', exp: 'Final /n/ links to /æ/ in "an apple" (Linking).' },
+        { f: 'assimilation', audio: 'There are ten boys here.', answer: 'ten boys', full: 'There are ten boys here.', exp: '/n/ becomes /m/ before /b/ in "ten boys" (Assimilation).' },
+        { f: 'elision', audio: 'Stand back from the line.', answer: 'stand back', full: 'Stand back from the line.', exp: 'The /d/ in "Stand" drops before /b/ in "back" (Elision).' },
+        { f: 'weakforms', audio: 'I can swim very fast.', answer: 'can swim', full: 'I can swim very fast.', exp: '"can" weakens to /kən/ before "swim" (Weak Form).' },
+        { f: 'linking', audio: 'Let us see it again.', answer: 'see it', full: 'Let us see it again.', exp: 'A /j/ glide connects "see" and "it" (Linking).' },
+        { f: 'assimilation', audio: 'Don’t you know the answer?', answer: 'don’t you', full: 'Don’t you know the answer?', exp: '/t/ + /j/ coalesce into /tʃ/ in "Don’t you" (Assimilation).' },
+
+        // Exercise 4 (10 Qs)
+        { f: 'linking', audio: 'Wait at the bus stop.', answer: 'bus stop', full: 'Wait at the bus stop.', exp: 'Identical /s/ sounds link across "bus stop" (Linking).' },
+        { f: 'elision', audio: 'Ask her for some help.', answer: 'ask her', full: 'Ask her for some help.', exp: 'Initial /h/ drops in "her", linking to "Ask" (Elision).' },
+        { f: 'assimilation', audio: 'I bet you will win!', answer: 'bet you', full: 'I bet you will win!', exp: '/t/ + /j/ merge into /tʃ/ in "bet you" (Assimilation).' },
+        { f: 'weakforms', audio: 'I want a glass of water.', answer: 'glass of', full: 'I want a glass of water.', exp: '"of" reduces to /əv/ in "glass of" (Weak Form).' },
+        { f: 'linking', audio: 'Turn on the television.', answer: 'turn on', full: 'Turn on the television.', exp: 'Final /n/ links to /ɒ/ in "turn on" (Linking).' },
+        { f: 'elision', audio: 'We arrived the next day.', answer: 'next day', full: 'We arrived the next day.', exp: 'The /t/ in "next" disappears before /d/ in "day" (Elision).' },
+        { f: 'assimilation', audio: 'They live in Paris now.', answer: 'in Paris', full: 'They live in Paris now.', exp: '/n/ becomes /m/ before /p/ in "in Paris" (Assimilation).' },
+        { f: 'weakforms', audio: 'They were late today.', answer: 'they were', full: 'They were late today.', exp: '"were" reduces to /wə/ in "They were" (Weak Form).' },
+        { f: 'linking', audio: 'Do it right away.', answer: 'do it', full: 'Do it right away.', exp: 'A /w/ glide connects "Do" and "it" (Linking).' },
+        { f: 'assimilation', audio: 'I got your email today.', answer: 'got your', full: 'I got your email today.', exp: '/t/ + /j/ fuse into /tʃ/ in "got your" (Assimilation).' }
+      ];
+
+      const groupBy10 = (items, levelNum) => {
+        const exercises = [];
+        for (let e = 0; e < 4; e++) {
+          exercises.push({
+            exerciseNum: e + 1,
+            title: `Exercise ${e + 1}`,
+            questions: items.slice(e * 10, (e + 1) * 10).map((item, idx) => ({
+              ...item,
+              id: `lvl${levelNum}-ex${e + 1}-q${idx + 1}`,
+              level: levelNum,
+              exerciseNum: e + 1,
+              source: `Level ${levelNum} – Exercise ${e + 1}`
+            }))
+          });
+        }
+        return exercises;
+      };
+
+      return {
+        1: {
+          level: 1,
+          title: 'Level 1 – Beginner',
+          subtitle: 'Full Visual Cues',
+          badge: 'Easy',
+          desc: 'Includes audio, full sentence transcript, and IPA phonetic transcription to build visual-auditory connections.',
+          exercises: groupBy10(level1Items, 1)
+        },
+        2: {
+          level: 2,
+          title: 'Level 2 – Intermediate',
+          subtitle: 'Partial Cues',
+          badge: 'Intermediate',
+          desc: 'Includes audio and transcript only. Click the words in the sentence that demonstrate connected speech.',
+          exercises: groupBy10(level2Items, 2)
+        },
+        3: {
+          level: 3,
+          title: 'Level 3 – Advanced',
+          subtitle: 'Audio Only',
+          badge: 'Advanced',
+          desc: 'Pure listening challenge without text or IPA hints. Listen carefully and type the exact connected phrase you hear.',
+          exercises: groupBy10(level3Items, 3)
+        }
+      };
+    })();
+
+    /* ============================================================================
+       5. STATE & PERSISTENT USER STORAGE (localStorage per user email)
+       ============================================================================ */
+    const STORAGE_USERS_KEY = 'echolearn_users_db_v1';
+    const STORAGE_SESSION_KEY = 'echolearn_active_session_v1';
+
+    let AppState = {
+      currentUser: null, // { name, email }
+      userData: null,    // per-user progress, lessons, practice scores, mistakeBank, history, studySeconds
+      route: 'landing',  // landing | home | learn | lesson | feature-practice | practice | mistake-bank | progress
+      authMode: 'signup',
+      selectedFeature: null,
+      selectedLevel: null,
+      selectedExercise: 1,
+      activeQuiz: null,
+      mistakeFilterFeature: 'all',
+      mistakeFilterStatus: 'all',
+      mistakeReviewId: null,
+      mistakePracticeQuiz: null,
+      mobileMenuOpen: false
+    };
+
+    function getDefaultUserData() {
+      return {
+        completedLessons: [], // ['linking', 'elision', ...]
+        featureScores: {
+          linking: [],
+          elision: [],
+          assimilation: [],
+          weakforms: []
+        },
+        // Best score per exercise: { '1-1': 8, '1-2': 9, ... } (out of 10)
+        levelExerciseBest: {},
+        history: [], // { id, activity, featureOrLevel, date, scorePct, correct, total }
+        mistakeBank: [], // { id, feature, levelLabel, audioText, questionPrompt, userWrongAnswer, correctAnswer, explanation, date, mistakeCount, status: 'Needs Review' | 'Corrected', questionObj }
+        studyMinutes: 1
+      };
+    }
+
+    function loadUsersDB() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_USERS_KEY)) || {};
+      } catch {
+        return {};
+      }
+    }
+
+    function saveUsersDB(db) {
+      localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(db));
+    }
+
+    function saveCurrentUserData() {
+      if (!AppState.currentUser || !AppState.userData) return;
+      const db = loadUsersDB();
+      if (db[AppState.currentUser.email]) {
+        db[AppState.currentUser.email].data = AppState.userData;
+        saveUsersDB(db);
+      }
+    }
+
+    // Pre-seeded account so the teacher can log in on any browser (edit credentials here)
+    const TEACHER_ACCOUNT = {
+      name: 'Teacher',
+      email: 'teacher@echolearn.com',
+      password: 'teacher123'
+    };
+
+    function seedTeacherAccount() {
+      const db = loadUsersDB();
+      if (!db[TEACHER_ACCOUNT.email]) {
+        db[TEACHER_ACCOUNT.email] = {
+          name: TEACHER_ACCOUNT.name,
+          email: TEACHER_ACCOUNT.email,
+          password: TEACHER_ACCOUNT.password,
+          data: getDefaultUserData()
+        };
+        saveUsersDB(db);
+      }
+    }
+
+    function restoreSession() {
+      const email = localStorage.getItem(STORAGE_SESSION_KEY);
+      if (!email) return;
+      const db = loadUsersDB();
+      if (db[email]) {
+        AppState.currentUser = { name: db[email].name, email };
+        AppState.userData = Object.assign(getDefaultUserData(), db[email].data || {});
+        AppState.route = 'home';
+      }
+    }
+
+    // Track active learning minutes
+    setInterval(() => {
+      if (AppState.currentUser && AppState.userData) {
+        AppState.userData.studyMinutes = (AppState.userData.studyMinutes || 0) + 1;
+        saveCurrentUserData();
+      }
+    }, 60000);
+
+    /* ============================================================================
+       6. HELPER LOGIC: SCORING, LEVEL UNLOCKING, MISTAKE BANK
+       ============================================================================ */
+    function getLevelStats(levelNum) {
+      if (!AppState.userData) return { totalCorrect: 0, totalQuestions: 40, pct: 0, unlocked: levelNum === 1, completed: false };
+      let totalCorrect = 0;
+      for (let e = 1; e <= 4; e++) {
+        totalCorrect += (AppState.userData.levelExerciseBest[`${levelNum}-${e}`] || 0);
+      }
+      const pct = Math.round((totalCorrect / 40) * 100);
+      let unlocked = levelNum === 1;
+      if (levelNum === 2) {
+        const l1 = getLevelStats(1);
+        unlocked = l1.pct >= 70;
+      } else if (levelNum === 3) {
+        const l2 = getLevelStats(2);
+        unlocked = l2.pct >= 70;
+      }
+      return {
+        totalCorrect,
+        totalQuestions: 40,
+        pct,
+        unlocked,
+        completed: pct >= 70
+      };
+    }
+
+    function recordMistake({ id, feature, levelLabel, audioText, questionPrompt, userWrongAnswer, correctAnswer, explanation, questionObj }) {
+      if (!AppState.userData) return;
+      const bank = AppState.userData.mistakeBank;
+      const today = new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+      const existing = bank.find(m => m.id === id);
+      if (existing) {
+        existing.mistakeCount += 1;
+        existing.userWrongAnswer = userWrongAnswer;
+        existing.date = today;
+        existing.status = 'Needs Review';
+      } else {
+        bank.unshift({
+          id,
+          feature,
+          levelLabel,
+          audioText,
+          questionPrompt,
+          userWrongAnswer,
+          correctAnswer,
+          explanation,
+          date: today,
+          mistakeCount: 1,
+          status: 'Needs Review',
+          questionObj
+        });
+      }
+      saveCurrentUserData();
+    }
+
+    function showToast(msg, type = 'success') {
+      const container = document.getElementById('toast-container');
+      if (!container) return;
+      const toast = document.createElement('div');
+      const colors = type === 'error'
+        ? 'bg-rose-600 text-white'
+        : type === 'info'
+          ? 'bg-indigo-600 text-white'
+          : 'bg-emerald-600 text-white';
+      toast.className = `${colors} px-4 py-3 rounded-2xl shadow-lg text-sm font-medium flex items-center gap-2 fade-in pointer-events-auto max-w-sm`;
+      toast.innerHTML = `<span>${msg}</span>`;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transition = 'opacity 0.3s ease';
+        setTimeout(() => toast.remove(), 300);
+      }, 3200);
+    }
+
+    function navigate(route, params = {}) {
+      AudioEngine.stop();
+      AppState.mobileMenuOpen = false;
+      AppState.route = route;
+      if (params.feature !== undefined) AppState.selectedFeature = params.feature;
+      if (params.level !== undefined) AppState.selectedLevel = params.level;
+      if (params.exercise !== undefined) AppState.selectedExercise = params.exercise;
+      if (params.resetQuiz) AppState.activeQuiz = null;
+      if (params.resetMistakePractice) AppState.mistakePracticeQuiz = null;
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      render();
+    }
+
+    /* ============================================================================
+       7. AUTHENTICATION HANDLERS (No Demo Account)
+       ============================================================================ */
+    function handleAuthSubmit(e) {
+      e.preventDefault();
+      const mode = AppState.authMode;
+      const emailInput = document.getElementById('auth-email');
+      const passInput = document.getElementById('auth-password');
+      const nameInput = document.getElementById('auth-name');
+      const errBox = document.getElementById('auth-error');
+
+      const email = (emailInput?.value || '').trim().toLowerCase();
+      const password = passInput?.value || '';
+      const name = (nameInput?.value || '').trim();
+
+      const setErr = (msg) => {
+        if (errBox) {
+          errBox.textContent = msg;
+          errBox.classList.remove('hidden');
+        }
+      };
+
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return setErr('Please enter a valid email address.');
+      }
+      if (password.length < 6) {
+        return setErr('Password must be at least 6 characters long.');
+      }
+
+      const db = loadUsersDB();
+
+      if (mode === 'signup') {
+        if (!name) {
+          return setErr('Please enter your full name.');
+        }
+        if (db[email]) {
+          return setErr('An account with this email already exists. Please log in.');
+        }
+        const initialData = getDefaultUserData();
+        db[email] = { name, email, password, data: initialData };
+        saveUsersDB(db);
+        localStorage.setItem(STORAGE_SESSION_KEY, email);
+        AppState.currentUser = { name, email };
+        AppState.userData = initialData;
+        showToast(`Welcome to EchoLearn, ${name}!`);
+        navigate('home');
+      } else {
+        if (!db[email] || db[email].password !== password) {
+          return setErr('Invalid email or password. Please check your credentials.');
+        }
+        localStorage.setItem(STORAGE_SESSION_KEY, email);
+        AppState.currentUser = { name: db[email].name, email };
+        AppState.userData = Object.assign(getDefaultUserData(), db[email].data || {});
+        showToast(`Welcome back, ${db[email].name}!`);
+        navigate('home');
+      }
+    }
+
+    function togglePasswordVisibility() {
+      const inp = document.getElementById('auth-password');
+      const btn = document.getElementById('toggle-pass-btn');
+      if (!inp || !btn) return;
+      if (inp.type === 'password') {
+        inp.type = 'text';
+        btn.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/></svg>`;
+      } else {
+        inp.type = 'password';
+        btn.innerHTML = `<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>`;
+      }
+    }
+
+    function handleLogout() {
+      AudioEngine.stop();
+      saveCurrentUserData();
+      localStorage.removeItem(STORAGE_SESSION_KEY);
+      AppState.currentUser = null;
+      AppState.userData = null;
+      AppState.route = 'landing';
+      showToast('You have been logged out safely.', 'info');
+      render();
+    }
+
+    /* ============================================================================
+       8. VIEW RENDERERS
+       ============================================================================ */
+
+    // 8.1 Welcome & Authentication Landing Page (No Demo Account)
+    function renderLandingPage() {
+      const isSignUp = AppState.authMode === 'signup';
+      return `
+        <div class="min-h-screen flex flex-col">
+          <header class="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+              ${EchoSVG.logo('w-11 h-11')}
+              <div>
+                <span class="text-2xl font-extrabold bg-gradient-to-r from-sky-600 via-indigo-600 to-purple-600 bg-clip-text text-transparent">EchoLearn</span>
+                <span class="block text-[11px] font-medium text-slate-500 -mt-1">Connected Speech Studio</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button onclick="AppState.authMode='login'; render();" class="px-4 py-2 rounded-xl text-sm font-semibold ${!isSignUp ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'} transition">Log In</button>
+              <button onclick="AppState.authMode='signup'; render();" class="px-4 py-2 rounded-xl text-sm font-semibold ${isSignUp ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white'} transition">Sign Up</button>
+            </div>
+          </header>
+
+          <main class="flex-1 max-w-7xl mx-auto w-full px-4 sm:px-6 lg:px-8 py-8 lg:py-12 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+            <!-- Left Welcome Pitch -->
+            <div class="lg:col-span-7 space-y-6">
+              <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-purple-100 text-purple-700 text-xs font-semibold">
+                <span>🎧 Designed for Vietnamese B1 EFL Learners</span>
+              </div>
+              <h1 class="text-4xl sm:text-5xl font-extrabold text-slate-900 leading-tight tracking-tight">
+                Speak Naturally,<br/>
+                <span class="text-indigo-600">Listen Confidently,</span><br/>
+                Connect Every Sound.
+              </h1>
+              <p class="text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl">
+                Why does textbook English sound so different from real movies, podcasts, and native conversations? Create your free personal EchoLearn account to master <strong>Linking</strong>, <strong>Elision</strong>, <strong>Assimilation</strong>, and <strong>Weak Forms</strong> with interactive audio comparisons and personalized progress tracking.
+              </p>
+
+              <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                <div class="p-4 rounded-2xl bg-white/90 border border-sky-100 shadow-sm">
+                  <div class="text-2xl font-extrabold text-sky-600">4</div>
+                  <div class="text-xs font-medium text-slate-600 mt-0.5">Core Speech Features</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/90 border border-purple-100 shadow-sm">
+                  <div class="text-2xl font-extrabold text-purple-600">3</div>
+                  <div class="text-xs font-medium text-slate-600 mt-0.5">Progressive Levels</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/90 border border-amber-100 shadow-sm">
+                  <div class="text-2xl font-extrabold text-amber-600">140+</div>
+                  <div class="text-xs font-medium text-slate-600 mt-0.5">Interactive Audio Tasks</div>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/90 border border-rose-100 shadow-sm">
+                  <div class="text-2xl font-extrabold text-rose-600">100%</div>
+                  <div class="text-xs font-medium text-slate-600 mt-0.5">Smart Mistake Bank</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Auth Card -->
+            <div class="lg:col-span-5">
+              <div class="bg-white rounded-3xl p-6 sm:p-8 shadow-xl shadow-indigo-100/60 border border-slate-100">
+                <div class="flex rounded-2xl bg-slate-100 p-1 mb-6">
+                  <button type="button" onclick="AppState.authMode='signup'; render();"
+                    class="flex-1 py-2.5 text-sm font-semibold rounded-xl transition ${isSignUp ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                    Create Account
+                  </button>
+                  <button type="button" onclick="AppState.authMode='login'; render();"
+                    class="flex-1 py-2.5 text-sm font-semibold rounded-xl transition ${!isSignUp ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}">
+                    Log In
+                  </button>
+                </div>
+
+                <h2 class="text-2xl font-bold text-slate-900 mb-1">
+                  ${isSignUp ? 'Start Your Learning Journey' : 'Welcome Back to EchoLearn'}
+                </h2>
+                <p class="text-sm text-slate-500 mb-6">
+                  ${isSignUp ? 'Register an individual account to save your lessons, scores, and Mistake Bank.' : 'Sign in with your email and password to continue your progress.'}
+                </p>
+
+                <div id="auth-error" class="hidden mb-4 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium"></div>
+
+                <form onsubmit="handleAuthSubmit(event)" class="space-y-4" novalidate>
+                  ${isSignUp ? `
+                    <div>
+                      <label for="auth-name" class="block text-sm font-semibold text-slate-700 mb-1.5">Full Name</label>
+                      <input id="auth-name" type="text" placeholder="e.g., Nguyen Minh Anh" required
+                        class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm" />
+                    </div>
+                  ` : ''}
+
+                  <div>
+                    <label for="auth-email" class="block text-sm font-semibold text-slate-700 mb-1.5">Email Address</label>
+                    <input id="auth-email" type="email" placeholder="you@example.com" required
+                      class="w-full px-4 py-3 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm" />
+                  </div>
+
+                  <div>
+                    <label for="auth-password" class="block text-sm font-semibold text-slate-700 mb-1.5">Password</label>
+                    <div class="relative">
+                      <input id="auth-password" type="password" placeholder="Minimum 6 characters" required
+                        class="w-full px-4 py-3 pr-12 rounded-2xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent text-sm" />
+                      <button type="button" id="toggle-pass-btn" onclick="togglePasswordVisibility()" aria-label="Toggle password visibility"
+                        class="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-indigo-600 p-1">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/></svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <button type="submit"
+                    class="w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold text-sm shadow-lg shadow-indigo-200 transition transform active:scale-[0.99]">
+                    ${isSignUp ? 'Create Account & Start Learning' : 'Log In to EchoLearn'}
+                  </button>
+                </form>
+
+                <p class="text-xs text-center text-slate-400 mt-5">
+                  All learning progress is stored securely on your browser per account.
+                </p>
+              </div>
+            </div>
+          </main>
+        </div>
+      `;
+    }
+
+    // 8.2 Persistent Top Navigation Bar
+    function renderNavbar() {
+      const unresolvedCount = (AppState.userData?.mistakeBank || []).filter(m => m.status === 'Needs Review').length;
+      const navItems = [
+        { key: 'home', label: 'Home' },
+        { key: 'learn', label: 'Learn', activeKeys: ['learn', 'lesson', 'feature-practice'] },
+        { key: 'practice', label: 'Practice' },
+        { key: 'mistake-bank', label: 'Mistake Bank', badge: unresolvedCount },
+        { key: 'progress', label: 'Progress' }
+      ];
+
+      const isActive = (item) => {
+        if (item.activeKeys) return item.activeKeys.includes(AppState.route);
+        return AppState.route === item.key;
+      };
+
+      return `
+        <header class="sticky top-0 z-40 bg-white/90 backdrop-blur-md border-b border-slate-200/70">
+          <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+            <!-- Brand Logo -->
+            <button onclick="navigate('home')" class="flex items-center gap-2.5 text-left focus:outline-none">
+              ${EchoSVG.logo('w-9 h-9')}
+              <span class="text-xl font-extrabold bg-gradient-to-r from-sky-600 via-indigo-600 to-purple-600 bg-clip-text text-transparent">EchoLearn</span>
+            </button>
+
+            <!-- Desktop Nav Links -->
+            <nav class="hidden md:flex items-center gap-1.5">
+              ${navItems.map(item => `
+                <button onclick="navigate('${item.key}')"
+                  class="px-4 py-2 rounded-xl text-sm font-semibold transition flex items-center gap-1.5 ${isActive(item) ? 'bg-indigo-600 text-white shadow-sm' : 'text-slate-600 hover:bg-indigo-50 hover:text-indigo-700'}">
+                  <span>${item.label}</span>
+                  ${item.badge > 0 ? `<span class="px-1.5 py-0.5 text-[11px] rounded-full ${isActive(item) ? 'bg-white text-indigo-700' : 'bg-rose-100 text-rose-700'} font-bold">${item.badge}</span>` : ''}
+                </button>
+              `).join('')}
+            </nav>
+
+            <!-- User Profile & Logout -->
+            <div class="hidden md:flex items-center gap-3">
+              <div class="flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-purple-50 border border-purple-100">
+                <div class="w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-600 to-purple-500 text-white text-xs font-bold flex items-center justify-center">
+                  ${(AppState.currentUser?.name || 'U').charAt(0).toUpperCase()}
+                </div>
+                <span class="text-xs font-semibold text-slate-700 max-w-[120px] truncate">${AppState.currentUser?.name}</span>
+              </div>
+              <button onclick="handleLogout()" class="px-3.5 py-2 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 border border-rose-100 transition">
+                Logout
+              </button>
+            </div>
+
+            <!-- Mobile Menu Button -->
+            <button onclick="AppState.mobileMenuOpen = !AppState.mobileMenuOpen; render();" class="md:hidden p-2 rounded-xl text-slate-600 hover:bg-slate-100">
+              <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="${AppState.mobileMenuOpen ? 'M6 18L18 6M6 6l12 12' : 'M4 6h16M4 12h16M4 18h16'}"/>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Mobile Drawer -->
+          ${AppState.mobileMenuOpen ? `
+            <div class="md:hidden bg-white border-b border-slate-200 px-4 py-4 space-y-2 fade-in">
+              ${navItems.map(item => `
+                <button onclick="navigate('${item.key}')"
+                  class="w-full text-left px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-between ${isActive(item) ? 'bg-indigo-600 text-white' : 'text-slate-700 hover:bg-slate-50'}">
+                  <span>${item.label}</span>
+                  ${item.badge > 0 ? `<span class="px-2 py-0.5 text-xs rounded-full bg-rose-500 text-white font-bold">${item.badge}</span>` : ''}
+                </button>
+              `).join('')}
+              <div class="pt-3 border-t border-slate-100 flex items-center justify-between">
+                <span class="text-xs font-semibold text-slate-600">Signed in as ${AppState.currentUser?.name}</span>
+                <button onclick="handleLogout()" class="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-rose-50 text-rose-600">Logout</button>
+              </div>
+            </div>
+          ` : ''}
+        </header>
+      `;
+    }
+
+    // 8.3 Main Homepage
+    function renderHomePage() {
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-16 fade-in">
+          <!-- Hero Section -->
+          <section class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-indigo-600 via-purple-600 to-sky-600 text-white p-8 sm:p-12 lg:p-16 shadow-xl">
+            <div class="relative z-10 max-w-3xl space-y-6">
+              <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/15 backdrop-blur-sm text-xs font-semibold">
+                <span>✨ Welcome back, ${AppState.currentUser?.name}!</span>
+              </div>
+              <h1 class="text-3xl sm:text-5xl font-extrabold leading-tight tracking-tight">
+                Speak Naturally<br/>
+                Listen Confidently<br/>
+                Connect Every Sound.
+              </h1>
+              <p class="text-base sm:text-lg text-indigo-100 leading-relaxed">
+                Why does textbook English sound so different from real movies, podcasts, and native conversations? Discover the four secrets of connected speech—<strong>Linking</strong>, <strong>Elision</strong>, <strong>Assimilation</strong>, and <strong>Weak Forms</strong>—through side-by-side audio comparisons and interactive listening challenges.
+              </p>
+              <div class="flex flex-wrap gap-3 pt-2">
+                <button onclick="navigate('learn')"
+                  class="px-7 py-3.5 rounded-2xl bg-white text-indigo-700 hover:bg-indigo-50 font-bold text-sm sm:text-base shadow-lg transition transform hover:-translate-y-0.5">
+                  Start Learning →
+                </button>
+                <button onclick="navigate('practice')"
+                  class="px-6 py-3.5 rounded-2xl bg-indigo-500/40 hover:bg-indigo-500/60 border border-white/30 text-white font-semibold text-sm sm:text-base transition">
+                  Go to Practice
+                </button>
+              </div>
+            </div>
+            <!-- Decorative Circles -->
+            <div class="hidden lg:block absolute -right-12 -bottom-12 w-80 h-80 rounded-full bg-white/10 blur-xl"></div>
+            <div class="hidden lg:block absolute right-16 top-10 w-40 h-40 rounded-full bg-sky-300/20 blur-lg"></div>
+          </section>
+
+          <!-- About EchoLearn + 2x2 Stats Grid -->
+          <section class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center bg-white rounded-3xl p-6 sm:p-10 border border-slate-100 shadow-sm">
+            <div class="lg:col-span-7 space-y-4">
+              <span class="text-xs font-bold uppercase tracking-wider text-purple-600">About EchoLearn</span>
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900">
+                Real English Sounds Different from Isolated Words
+              </h2>
+              <p class="text-slate-600 leading-relaxed">
+                EchoLearn is a learning platform designed to help learners understand how English sounds in real-life conversations.
+              </p>
+              <p class="text-slate-600 leading-relaxed">
+                Unlike traditional learning approaches that focus mainly on vocabulary, grammar, and individual pronunciation, EchoLearn explores how sounds connect and change in natural speech. Through clear audio comparisons, interactive listening activities, and personalized mistake reviews, learners can gradually develop their ability to recognize and understand spoken English.
+              </p>
+              <p class="text-indigo-700 font-bold text-base pt-1">
+                Learn the sounds. Recognize the changes. Understand real English.
+              </p>
+            </div>
+
+            <!-- 2x2 Stats Graphic matching specification -->
+            <div class="lg:col-span-5 grid grid-cols-2 gap-4">
+              <div class="rounded-3xl bg-[#F3E8FF] p-6 text-center flex flex-col items-center justify-center shadow-sm">
+                <div class="text-4xl font-extrabold text-[#7E22CE]">4</div>
+                <div class="text-sm font-semibold text-slate-700 mt-2">Core Speech Features</div>
+              </div>
+              <div class="rounded-3xl bg-[#E0F2FE] p-6 text-center flex flex-col items-center justify-center shadow-sm">
+                <div class="text-4xl font-extrabold text-[#0284C7]">3</div>
+                <div class="text-sm font-semibold text-slate-700 mt-2">Progressive Levels</div>
+              </div>
+              <div class="rounded-3xl bg-[#FEF3C7] p-6 text-center flex flex-col items-center justify-center shadow-sm">
+                <div class="text-4xl font-extrabold text-[#B45309]">60+</div>
+                <div class="text-sm font-semibold text-slate-700 mt-2">Interactive Audio Tasks</div>
+              </div>
+              <div class="rounded-3xl bg-[#FFE4E6] p-6 text-center flex flex-col items-center justify-center shadow-sm">
+                <div class="text-4xl font-extrabold text-[#BE123C]">100%</div>
+                <div class="text-sm font-semibold text-slate-700 mt-2">Smart Mistake Bank</div>
+              </div>
+            </div>
+          </section>
+
+          <!-- How It Works (4 Steps) -->
+          <section class="space-y-6">
+            <div class="text-center max-w-2xl mx-auto">
+              <h2 class="text-2xl sm:text-3xl font-extrabold text-slate-900">How EchoLearn Works</h2>
+              <p class="text-slate-600 text-sm sm:text-base mt-2">Four simple steps to transform how you hear and speak natural English.</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              <div onclick="navigate('learn')" class="cursor-pointer group bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-md hover:-translate-y-1 transition">
+                <div class="w-12 h-12 rounded-2xl bg-sky-100 text-sky-700 font-extrabold text-lg flex items-center justify-center mb-4 group-hover:bg-sky-600 group-hover:text-white transition">1</div>
+                <h3 class="text-lg font-bold text-slate-900 mb-2">Learn</h3>
+                <p class="text-sm text-slate-600 leading-relaxed">Understand the four connected speech features through side-by-side audio comparisons.</p>
+              </div>
+
+              <div onclick="navigate('practice')" class="cursor-pointer group bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-md hover:-translate-y-1 transition">
+                <div class="w-12 h-12 rounded-2xl bg-purple-100 text-purple-700 font-extrabold text-lg flex items-center justify-center mb-4 group-hover:bg-purple-600 group-hover:text-white transition">2</div>
+                <h3 class="text-lg font-bold text-slate-900 mb-2">Practice</h3>
+                <p class="text-sm text-slate-600 leading-relaxed">Practice recognizing connected speech across three progressive difficulty levels.</p>
+              </div>
+
+              <div onclick="navigate('mistake-bank')" class="cursor-pointer group bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-md hover:-translate-y-1 transition">
+                <div class="w-12 h-12 rounded-2xl bg-rose-100 text-rose-700 font-extrabold text-lg flex items-center justify-center mb-4 group-hover:bg-rose-600 group-hover:text-white transition">3</div>
+                <h3 class="text-lg font-bold text-slate-900 mb-2">Mistake Bank</h3>
+                <p class="text-sm text-slate-600 leading-relaxed">Review incorrect answers, identify common mistakes, and revisit challenging features.</p>
+              </div>
+
+              <div onclick="navigate('progress')" class="cursor-pointer group bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-md hover:-translate-y-1 transition">
+                <div class="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-700 font-extrabold text-lg flex items-center justify-center mb-4 group-hover:bg-emerald-600 group-hover:text-white transition">4</div>
+                <h3 class="text-lg font-bold text-slate-900 mb-2">Progress</h3>
+                <p class="text-sm text-slate-600 leading-relaxed">Track your learning performance, unlocked levels, and improvement over time.</p>
+              </div>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    // 8.4 LEARN Page (4 Cohesive Feature Cards)
+    function renderLearnPage() {
+      const featureKeys = ['linking', 'elision', 'assimilation', 'weakforms'];
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 fade-in">
+          <div class="max-w-2xl space-y-2">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-slate-900">Learn</h1>
+            <p class="text-base text-slate-600 leading-relaxed">
+              Explore how English sounds connect and change in natural speech. Choose a feature below to begin your learning journey.
+            </p>
+          </div>
+
+          <!-- Responsive Grid: Desktop 4 cols, Tablet 2 cols, Mobile 1 col -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+            ${featureKeys.map(key => {
+              const feat = FEATURES_DATA[key];
+              return `
+                <div class="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm hover:shadow-lg hover:-translate-y-1 transition flex flex-col justify-between">
+                  <div>
+                    <div class="flex items-start justify-between gap-2 mb-5">
+                      ${EchoSVG.featureIcon(key, 'w-16 h-16')}
+                      <span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Ready to Learn
+                      </span>
+                    </div>
+                    <h2 class="text-xl font-bold text-slate-900 mb-2">${feat.name}</h2>
+                    <p class="text-sm text-slate-600 leading-relaxed">${feat.cardDesc}</p>
+                  </div>
+
+                  <div class="pt-6 mt-6 border-t border-slate-100 flex flex-col gap-2.5">
+                    <button onclick="openLesson('${key}')"
+                      class="w-full py-2.5 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold shadow-sm transition">
+                      Start Learning
+                    </button>
+                    <button onclick="startFeaturePractice('${key}')"
+                      class="w-full py-2.5 px-4 rounded-2xl bg-purple-50 hover:bg-purple-100 text-purple-700 text-sm font-semibold border border-purple-200 transition">
+                      Practice
+                    </button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    function openLesson(featureKey) {
+      // Mark lesson studied in user progress
+      if (AppState.userData && !AppState.userData.completedLessons.includes(featureKey)) {
+        AppState.userData.completedLessons.push(featureKey);
+        saveCurrentUserData();
+      }
+      navigate('lesson', { feature: featureKey });
+    }
+
+    // 8.5 LESSON VIEW (Step 1: Listen and Compare + Step 2: Learn)
+    function renderLessonPage() {
+      const feat = FEATURES_DATA[AppState.selectedFeature] || FEATURES_DATA.linking;
+      return `
+        <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 fade-in">
+          <!-- Top Breadcrumb & Back -->
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <button onclick="navigate('learn')"
+              class="inline-flex items-center gap-2 px-4 py-2 rounded-2xl bg-white hover:bg-slate-50 text-slate-700 font-semibold text-sm border border-slate-200 shadow-sm transition">
+              <span>← Back to Learn</span>
+            </button>
+            <button onclick="startFeaturePractice('${feat.key}')"
+              class="inline-flex items-center gap-2 px-5 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-sm transition">
+              <span>Practice ${feat.name} (6 Questions) →</span>
+            </button>
+          </div>
+
+          <!-- Lesson Header -->
+          <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-sm flex flex-col sm:flex-row items-start sm:items-center gap-5">
+            ${EchoSVG.featureIcon(feat.key, 'w-20 h-20 shrink-0')}
+            <div>
+              <span class="px-3 py-1 rounded-full text-xs font-bold ${feat.badgeColor} border">${feat.name}</span>
+              <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 mt-2">Understanding ${feat.name}</h1>
+              <p class="text-slate-600 text-sm sm:text-base mt-1">${feat.cardDesc}</p>
+            </div>
+          </div>
+
+          <!-- STEP 1: LISTEN AND COMPARE -->
+          <section class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-sm space-y-6">
+            <div class="flex items-center gap-3">
+              <span class="px-3.5 py-1 rounded-full bg-indigo-600 text-white text-xs font-bold uppercase tracking-wider">Step 1</span>
+              <h2 class="text-xl sm:text-2xl font-bold text-slate-900">Listen and Compare</h2>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <!-- Version 1: Word-by-word, transcript only, NO IPA, no content underneath -->
+              <div class="rounded-2xl bg-slate-50 p-5 border border-slate-200/80 space-y-4">
+                <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Version 1</div>
+                <p class="text-xl font-bold text-slate-800 tracking-wide">"${feat.step1.carefulText}"</p>
+                ${renderAudioPlayer({
+                  id: `lesson-${feat.key}-v1`,
+                  text: feat.step1.carefulText,
+                  mode: 'careful',
+                  label: 'Play Version 1'
+                })}
+              </div>
+
+              <!-- Version 2: Natural connected speech, transcript only -->
+              <div class="rounded-2xl bg-indigo-50/70 p-5 border border-indigo-200 space-y-4">
+                <div class="text-xs font-bold uppercase tracking-wider text-indigo-600">Version 2</div>
+                <p class="text-xl font-bold text-indigo-950">"${feat.step1.naturalText}"</p>
+                ${renderAudioPlayer({
+                  id: `lesson-${feat.key}-v2`,
+                  text: feat.step1.naturalText,
+                  mode: 'natural',
+                  label: 'Play Version 2'
+                })}
+              </div>
+            </div>
+
+            <!-- Visual Highlighting & Comparison Explanation -->
+            <div class="rounded-2xl bg-gradient-to-r from-purple-50 via-white to-sky-50 p-5 sm:p-6 border border-purple-100 space-y-4">
+              <h3 class="text-base font-bold text-slate-900">What Changed Between Version 1 and Version 2?</h3>
+              ${feat.step1.highlightHTML}
+              <ul class="space-y-2 text-sm text-slate-700">
+                ${feat.step1.comparison.map(point => `
+                  <li class="flex items-start gap-2.5">
+                    <span class="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">✓</span>
+                    <span>${point}</span>
+                  </li>
+                `).join('')}
+              </ul>
+            </div>
+          </section>
+
+          <!-- STEP 2: LEARN (Definition, Types, IPA + Audio Examples, Everyday English) -->
+          <section class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-sm space-y-6">
+            <div class="flex items-center gap-3">
+              <span class="px-3.5 py-1 rounded-full bg-purple-600 text-white text-xs font-bold uppercase tracking-wider">Step 2</span>
+              <h2 class="text-xl sm:text-2xl font-bold text-slate-900">Learn: Rules & Examples</h2>
+            </div>
+
+            <!-- Illustrated Definition -->
+            <div class="rounded-2xl ${feat.accentBg} p-5 border ${feat.accentBorder} flex flex-col sm:flex-row items-start sm:items-center gap-4">
+              ${EchoSVG.featureIcon(feat.key, 'w-14 h-14 shrink-0')}
+              <div>
+                <div class="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1">Definition</div>
+                <p class="text-sm sm:text-base font-medium text-slate-800 leading-relaxed">${feat.step2.definition}</p>
+              </div>
+            </div>
+
+            <!-- Types of Sound Changes -->
+            <div class="space-y-5">
+              ${feat.step2.types.map((t, tIdx) => `
+                <div class="rounded-2xl border border-slate-200/90 p-5 sm:p-6 space-y-4">
+                  <h3 class="text-lg font-bold text-slate-900">${t.title}</h3>
+                  <p class="text-sm text-slate-600 leading-relaxed">${t.explanation}</p>
+
+                  <div class="space-y-3 pt-1">
+                    ${t.examples.map((ex, eIdx) => `
+                      <div class="rounded-2xl bg-slate-50 p-4 border border-slate-100 space-y-2.5">
+                        <!-- Phrase + IPA on separate line + Audio -->
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                          <div>
+                            <div class="text-base font-bold text-slate-900">${ex.phrase}</div>
+                            <div class="text-sm font-mono text-indigo-600 font-semibold mt-0.5">${ex.ipa}</div>
+                          </div>
+                          ${renderAudioPlayer({
+                            id: `ex-phrase-${feat.key}-${tIdx}-${eIdx}`,
+                            text: ex.phrase,
+                            mode: 'natural',
+                            label: 'Phrase Audio',
+                            compact: true
+                          })}
+                        </div>
+                        <!-- Full Sentence + Audio Sentence -->
+                        <div class="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-3">
+                          <p class="text-sm text-slate-700 italic">"${ex.sentence}"</p>
+                          ${renderAudioPlayer({
+                            id: `ex-sent-${feat.key}-${tIdx}-${eIdx}`,
+                            text: ex.sentence,
+                            mode: 'natural',
+                            label: 'Sentence Audio',
+                            compact: true
+                          })}
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+
+            <!-- Common Everyday Examples -->
+            <div class="rounded-2xl bg-amber-50/70 p-5 border border-amber-200 space-y-3">
+              <h3 class="text-base font-bold text-amber-900">Common Examples in Everyday English</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                ${feat.step2.everyday.map((item, idx) => {
+                  const spoken = item.split('→')[0].trim();
+                  return `
+                    <div class="flex items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-xl border border-amber-100">
+                      <span class="text-sm font-medium text-slate-800">${item}</span>
+                      ${renderAudioPlayer({
+                        id: `everyday-${feat.key}-${idx}`,
+                        text: spoken,
+                        mode: 'natural',
+                        label: 'Listen',
+                        compact: true
+                      })}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- Bottom Navigation -->
+            <div class="pt-4 flex flex-wrap items-center justify-between gap-3">
+              <button onclick="navigate('learn')"
+                class="px-5 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm transition">
+                ← Back to Learn
+              </button>
+              <button onclick="startFeaturePractice('${feat.key}')"
+                class="px-6 py-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-semibold text-sm shadow-md transition">
+                Practice ${feat.name} Now →
+              </button>
+            </div>
+          </section>
+        </div>
+      `;
+    }
+
+    // 8.6 FEATURE PRACTICE VIEW (6 Questions per Feature, Immediate Feedback, Retry Incorrect)
+    function startFeaturePractice(featureKey, subsetQuestions = null) {
+      const baseQuestions = subsetQuestions || FEATURE_PRACTICE_QUESTIONS[featureKey] || [];
+      // Randomize option order while preserving correct answer text
+      const prepared = baseQuestions.map(q => {
+        const correctText = q.options[q.correctIndex];
+        const shuffled = [...q.options].sort(() => Math.random() - 0.5);
+        return {
+          ...q,
+          shuffledOptions: shuffled,
+          correctAnswerText: correctText
+        };
+      });
+
+      AppState.activeQuiz = {
+        type: 'feature',
+        featureKey,
+        questions: prepared,
+        answers: {}, // { qIndex: selectedOptionText }
+        finished: false
+      };
+      navigate('feature-practice', { feature: featureKey });
+    }
+
+    function selectFeatureQuizOption(qIdx, optIndex) {
+      const quiz = AppState.activeQuiz;
+      if (!quiz || quiz.answers[qIdx] !== undefined) return;
+      const q = quiz.questions[qIdx];
+      const chosenText = q.shuffledOptions[optIndex];
+      quiz.answers[qIdx] = chosenText;
+
+      const isCorrect = chosenText === q.correctAnswerText;
+      if (!isCorrect) {
+        recordMistake({
+          id: q.id,
+          feature: q.feature,
+          levelLabel: q.source,
+          audioText: q.audioText,
+          questionPrompt: q.prompt,
+          userWrongAnswer: chosenText,
+          correctAnswer: q.correctAnswerText,
+          explanation: q.explanation,
+          questionObj: q
+        });
+      }
+
+      // Check if all answered
+      if (Object.keys(quiz.answers).length === quiz.questions.length) {
+        finalizeFeatureQuiz();
+      }
+      render();
+    }
+
+    function finalizeFeatureQuiz() {
+      const quiz = AppState.activeQuiz;
+      if (!quiz || quiz.finished) return;
+      quiz.finished = true;
+
+      let correctCount = 0;
+      quiz.questions.forEach((q, idx) => {
+        if (quiz.answers[idx] === q.correctAnswerText) correctCount++;
+      });
+      const total = quiz.questions.length;
+      const pct = Math.round((correctCount / total) * 100);
+
+      if (AppState.userData) {
+        AppState.userData.featureScores[quiz.featureKey].push(pct);
+        AppState.userData.history.unshift({
+          id: Date.now(),
+          activity: `${FEATURES_DATA[quiz.featureKey].name} Practice`,
+          featureOrLevel: FEATURES_DATA[quiz.featureKey].name,
+          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          scorePct: pct,
+          correct: correctCount,
+          total
+        });
+        saveCurrentUserData();
+      }
+    }
+
+    function retryIncorrectFeatureQuestions() {
+      const quiz = AppState.activeQuiz;
+      if (!quiz) return;
+      const wrongQs = quiz.questions.filter((q, idx) => quiz.answers[idx] !== q.correctAnswerText);
+      if (wrongQs.length > 0) {
+        startFeaturePractice(quiz.featureKey, wrongQs);
+      }
+    }
+
+    function renderFeaturePracticePage() {
+      const quiz = AppState.activeQuiz;
+      if (!quiz) {
+        startFeaturePractice(AppState.selectedFeature || 'linking');
+        return '';
+      }
+      const feat = FEATURES_DATA[quiz.featureKey];
+      const total = quiz.questions.length;
+      const answeredCount = Object.keys(quiz.answers).length;
+      let correctCount = 0;
+      quiz.questions.forEach((q, idx) => {
+        if (quiz.answers[idx] === q.correctAnswerText) correctCount++;
+      });
+      const incorrectCount = answeredCount - correctCount;
+      const scorePct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
+
+      return `
+        <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6 fade-in">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <button onclick="navigate('learn')" class="px-4 py-2 rounded-2xl bg-white border border-slate-200 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+              ← Back to Learn
+            </button>
+            <div class="text-sm font-semibold text-indigo-700 bg-indigo-50 px-4 py-1.5 rounded-full border border-indigo-100">
+              Answered: ${answeredCount} / ${total}
+            </div>
+          </div>
+
+          <div class="bg-white rounded-3xl p-6 sm:p-8 border border-slate-100 shadow-sm flex items-center gap-4">
+            ${EchoSVG.featureIcon(feat.key, 'w-16 h-16 shrink-0')}
+            <div>
+              <h1 class="text-2xl font-extrabold text-slate-900">${feat.name} Practice</h1>
+              <p class="text-sm text-slate-600">Listen carefully to each sentence and choose the best explanation. Instant feedback appears after every selection.</p>
+            </div>
+          </div>
+
+          ${quiz.finished ? `
+            <div class="rounded-3xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white p-6 sm:p-8 shadow-lg space-y-5 fade-in">
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span class="text-xs font-bold uppercase tracking-wider text-indigo-200">Practice Summary</span>
+                  <h2 class="text-2xl sm:text-3xl font-extrabold mt-1">Total Score: ${scorePct}% (${correctCount}/${total})</h2>
+                </div>
+                <div class="flex gap-3">
+                  <div class="px-4 py-2 rounded-2xl bg-white/15 text-center">
+                    <div class="text-xl font-extrabold">${correctCount}</div>
+                    <div class="text-xs text-indigo-100">Correct</div>
+                  </div>
+                  <div class="px-4 py-2 rounded-2xl bg-white/15 text-center">
+                    <div class="text-xl font-extrabold">${incorrectCount}</div>
+                    <div class="text-xs text-indigo-100">Incorrect</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-3 pt-1">
+                ${incorrectCount > 0 ? `
+                  <button onclick="retryIncorrectFeatureQuestions()"
+                    class="px-5 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold text-sm shadow transition">
+                    Retry Incorrect Questions (${incorrectCount})
+                  </button>
+                ` : ''}
+                <button onclick="startFeaturePractice('${feat.key}')"
+                  class="px-5 py-2.5 rounded-2xl bg-white text-indigo-700 hover:bg-indigo-50 font-bold text-sm shadow transition">
+                  Practice Again
+                </button>
+                <button onclick="navigate('mistake-bank')"
+                  class="px-5 py-2.5 rounded-2xl bg-white/20 hover:bg-white/30 text-white font-semibold text-sm transition">
+                  Open Mistake Bank
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Questions List -->
+          <div class="space-y-5">
+            ${quiz.questions.map((q, qIdx) => {
+              const userChoice = quiz.answers[qIdx];
+              const isAnswered = userChoice !== undefined;
+              const isCorrect = userChoice === q.correctAnswerText;
+
+              return `
+                <div class="bg-white rounded-3xl p-6 border ${isAnswered ? (isCorrect ? 'border-emerald-200' : 'border-rose-200') : 'border-slate-100'} shadow-sm space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <span class="px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-bold">Question ${qIdx + 1} of ${total}</span>
+                    ${renderAudioPlayer({
+                      id: `fp-audio-${q.id}-${qIdx}`,
+                      text: q.audioText,
+                      mode: 'natural',
+                      label: 'Listen to Sentence',
+                      compact: true
+                    })}
+                  </div>
+
+                  <p class="text-base sm:text-lg font-bold text-slate-900">${q.prompt}</p>
+
+                  <div class="space-y-2.5">
+                    ${q.shuffledOptions.map((opt, oIdx) => {
+                      let btnStyle = 'bg-slate-50 hover:bg-indigo-50 border-slate-200 text-slate-800';
+                      if (isAnswered) {
+                        if (opt === q.correctAnswerText) {
+                          btnStyle = 'bg-emerald-50 border-emerald-500 text-emerald-900 font-semibold';
+                        } else if (opt === userChoice) {
+                          btnStyle = 'bg-rose-50 border-rose-500 text-rose-900 font-semibold';
+                        } else {
+                          btnStyle = 'bg-slate-50 border-slate-100 text-slate-400';
+                        }
+                      }
+                      return `
+                        <button type="button" ${isAnswered ? 'disabled' : ''} onclick="selectFeatureQuizOption(${qIdx}, ${oIdx})"
+                          class="w-full text-left p-4 rounded-2xl border-2 text-sm transition flex items-center justify-between gap-3 ${btnStyle}">
+                          <span>${opt}</span>
+                          ${isAnswered && opt === q.correctAnswerText ? '<span class="text-emerald-600 font-bold shrink-0">✓ Correct</span>' : ''}
+                          ${isAnswered && opt === userChoice && opt !== q.correctAnswerText ? '<span class="text-rose-600 font-bold shrink-0">✗ Your Choice</span>' : ''}
+                        </button>
+                      `;
+                    }).join('')}
+                  </div>
+
+                  ${isAnswered ? `
+                    <div class="p-4 rounded-2xl ${isCorrect ? 'bg-emerald-50/80 text-emerald-900 border border-emerald-200' : 'bg-rose-50/80 text-rose-900 border border-rose-200'} text-sm space-y-1 fade-in">
+                      <div class="font-bold">${isCorrect ? '🎉 Spot on!' : '💡 Let’s review this:'}</div>
+                      <p>${q.explanation}</p>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    // 8.7 PRACTICE PAGE (3 Progressive Difficulty Levels + Sidebar Exercises 1-4)
+    function renderPracticePage() {
+      // Initially display ONLY the three difficulty levels if no level is selected
+      if (!AppState.selectedLevel) {
+        return `
+          <div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8 fade-in">
+            <div class="max-w-2xl space-y-2">
+              <h1 class="text-3xl sm:text-4xl font-extrabold text-slate-900">Practice</h1>
+              <p class="text-base text-slate-600 leading-relaxed">
+                Train your ear across three progressive difficulty levels combining <strong>Linking</strong>, <strong>Elision</strong>, <strong>Assimilation</strong>, and <strong>Weak Forms</strong>. Score at least <strong>70%</strong> across a level to unlock the next challenge.
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+              ${[1, 2, 3].map(lvlNum => {
+                const lvl = PRACTICE_LEVELS_DATA[lvlNum];
+                const stats = getLevelStats(lvlNum);
+                const prevLvl = lvlNum - 1;
+                const badgeColors = lvlNum === 1
+                  ? 'bg-emerald-100 text-emerald-800'
+                  : lvlNum === 2
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-purple-100 text-purple-800';
+
+                return `
+                  <div class="bg-white rounded-3xl p-6 sm:p-7 border ${stats.unlocked ? 'border-slate-100 shadow-sm hover:shadow-lg hover:-translate-y-1' : 'border-slate-200 bg-slate-50/80'} transition flex flex-col justify-between">
+                    <div class="space-y-4">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold ${badgeColors}">${lvl.badge}</span>
+                        ${stats.unlocked
+                          ? `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700">${stats.completed ? '✓ Completed' : 'Unlocked'}</span>`
+                          : `<span class="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-semibold bg-slate-200 text-slate-700">🔒 Locked</span>`
+                        }
+                      </div>
+
+                      <div>
+                        <h2 class="text-xl font-extrabold text-slate-900">${lvl.title}</h2>
+                        <div class="text-xs font-semibold text-indigo-600 mt-0.5">${lvl.subtitle}</div>
+                      </div>
+
+                      <p class="text-sm text-slate-600 leading-relaxed">${lvl.desc}</p>
+
+                      <!-- Level Score Progress -->
+                      <div class="pt-2 space-y-1.5">
+                        <div class="flex justify-between text-xs font-semibold text-slate-600">
+                          <span>Best Level Score</span>
+                          <span>${stats.totalCorrect}/40 (${stats.pct}%)</span>
+                        </div>
+                        <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div class="h-full rounded-full ${stats.pct >= 70 ? 'bg-emerald-500' : 'bg-indigo-600'} transition-all" style="width: ${stats.pct}%"></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="pt-6 mt-6 border-t border-slate-100">
+                      ${stats.unlocked ? `
+                        <button onclick="openLevelExercise(${lvlNum}, 1)"
+                          class="w-full py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-sm shadow-sm transition">
+                          Enter ${lvl.title.split('–')[0].trim()} →
+                        </button>
+                      ` : `
+                        <div class="p-3 rounded-2xl bg-slate-100 text-slate-600 text-xs font-medium text-center">
+                          🔒 Complete Level ${prevLvl} with at least 70% to unlock Level ${lvlNum}.
+                        </div>
+                      `}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      // Level Selected -> Left Vertical Sidebar (Exercise 1..4) + Right Exercise Workspace
+      const lvlNum = AppState.selectedLevel;
+      const lvl = PRACTICE_LEVELS_DATA[lvlNum];
+      const exNum = AppState.selectedExercise || 1;
+      const stats = getLevelStats(lvlNum);
+
+      if (!AppState.activeQuiz || AppState.activeQuiz.type !== 'level' || AppState.activeQuiz.level !== lvlNum || AppState.activeQuiz.exerciseNum !== exNum) {
+        initLevelExerciseQuiz(lvlNum, exNum);
+      }
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 fade-in">
+          <!-- Top Bar -->
+          <div class="flex flex-wrap items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-3xl border border-slate-100 shadow-sm">
+            <div class="flex items-center gap-3">
+              <button onclick="AppState.selectedLevel=null; AppState.activeQuiz=null; render();"
+                class="px-4 py-2 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition">
+                ← All Levels
+              </button>
+              <div>
+                <h1 class="text-lg sm:text-xl font-extrabold text-slate-900">${lvl.title} <span class="text-indigo-600 font-semibold text-sm">(${lvl.subtitle})</span></h1>
+                <p class="text-xs text-slate-500">Level Mastery: ${stats.totalCorrect}/40 (${stats.pct}%) — 70% needed to unlock next level</p>
+              </div>
+            </div>
+            <div class="w-full sm:w-48">
+              <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full bg-indigo-600 rounded-full transition-all" style="width: ${stats.pct}%"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Split Layout: Left Vertical Sidebar (Exercise 1-4) + Right Practice Interface -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <!-- Left Sidebar -->
+            <aside class="lg:col-span-3 bg-white rounded-3xl p-4 border border-slate-100 shadow-sm space-y-2">
+              <div class="px-3 py-2 text-xs font-bold uppercase tracking-wider text-slate-400">Exercises</div>
+              ${[1, 2, 3, 4].map(e => {
+                const best = AppState.userData?.levelExerciseBest[`${lvlNum}-${e}`];
+                const active = e === exNum;
+                return `
+                  <button onclick="openLevelExercise(${lvlNum}, ${e})"
+                    class="w-full text-left px-4 py-3.5 rounded-2xl font-semibold text-sm transition flex items-center justify-between ${active ? 'bg-indigo-600 text-white shadow-md' : 'text-slate-700 hover:bg-indigo-50'}">
+                    <span>Exercise ${e}</span>
+                    ${best !== undefined
+                      ? `<span class="text-xs px-2 py-0.5 rounded-full ${active ? 'bg-white/20 text-white' : 'bg-emerald-50 text-emerald-700'}">${best}/10</span>`
+                      : `<span class="text-xs opacity-60">10 Qs</span>`
+                    }
+                  </button>
+                `;
+              }).join('')}
+            </aside>
+
+            <!-- Right Exercise Workspace -->
+            <div class="lg:col-span-9">
+              ${renderLevelExerciseWorkspace()}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function openLevelExercise(lvlNum, exNum) {
+      const stats = getLevelStats(lvlNum);
+      if (!stats.unlocked) {
+        showToast(`Complete Level ${lvlNum - 1} with at least 70% first.`, 'error');
+        return;
+      }
+      initLevelExerciseQuiz(lvlNum, exNum);
+      navigate('practice', { level: lvlNum, exercise: exNum });
+    }
+
+    function initLevelExerciseQuiz(lvlNum, exNum, onlyQuestions = null) {
+      const exObj = PRACTICE_LEVELS_DATA[lvlNum].exercises[exNum - 1];
+      const sourceQuestions = onlyQuestions || exObj.questions;
+      const prepared = sourceQuestions.map(q => {
+        if (lvlNum === 1) {
+          const correctText = q.opts[0];
+          const shuffled = [...q.opts].sort(() => Math.random() - 0.5);
+          return { ...q, shuffledOpts: shuffled, correctText };
+        }
+        return { ...q };
+      });
+
+      AppState.activeQuiz = {
+        type: 'level',
+        level: lvlNum,
+        exerciseNum: exNum,
+        questions: prepared,
+        // Level 1: { qIdx: chosenText }
+        // Level 2: { qIdx: Set/Array of clicked word indices }
+        // Level 3: { qIdx: typed string }
+        answers: {},
+        submitted: false,
+        retryMode: Boolean(onlyQuestions)
+      };
+    }
+
+    function handleLevel1Select(qIdx, optIdx) {
+      const quiz = AppState.activeQuiz;
+      if (!quiz || quiz.submitted) return;
+      quiz.answers[qIdx] = quiz.questions[qIdx].shuffledOpts[optIdx];
+      render();
+    }
+
+    function handleLevel2WordToggle(qIdx, wordIdx) {
+      const quiz = AppState.activeQuiz;
+      if (!quiz || quiz.submitted) return;
+      const curr = Array.isArray(quiz.answers[qIdx]) ? [...quiz.answers[qIdx]] : [];
+      const pos = curr.indexOf(wordIdx);
+      if (pos >= 0) curr.splice(pos, 1);
+      else curr.push(wordIdx);
+      curr.sort((a, b) => a - b);
+      quiz.answers[qIdx] = curr;
+      render();
+    }
+
+    function handleLevel3Input(qIdx, val) {
+      const quiz = AppState.activeQuiz;
+      if (!quiz || quiz.submitted) return;
+      quiz.answers[qIdx] = val;
+    }
+
+    function checkLevelQuestionCorrect(lvlNum, q, ans) {
+      if (lvlNum === 1) {
+        return ans === q.correctText;
+      }
+      if (lvlNum === 2) {
+        if (!Array.isArray(ans) || ans.length !== q.target.length) return false;
+        return q.target.every((val, i) => val === ans[i]);
+      }
+      if (lvlNum === 3) {
+        const clean = (s) => (s || '').toLowerCase().replace(/[.,?!'"’]/g, '').replace(/\s+/g, ' ').trim();
+        return clean(ans) === clean(q.answer);
+      }
+      return false;
+    }
+
+    function formatLevelUserAnswer(lvlNum, q, ans) {
+      if (lvlNum === 1) return ans || '(No answer selected)';
+      if (lvlNum === 2) {
+        if (!Array.isArray(ans) || ans.length === 0) return '(No words selected)';
+        const words = q.t.split(' ');
+        return ans.map(i => words[i]).join(' ');
+      }
+      if (lvlNum === 3) return (ans || '').trim() || '(Blank)';
+      return '';
+    }
+
+    function formatLevelCorrectAnswer(lvlNum, q) {
+      if (lvlNum === 1) return q.correctText;
+      if (lvlNum === 2) {
+        const words = q.t.split(' ');
+        return q.target.map(i => words[i]).join(' ');
+      }
+      if (lvlNum === 3) return q.answer;
+      return '';
+    }
+
+    function submitLevelExercise() {
+      const quiz = AppState.activeQuiz;
+      if (!quiz) return;
+      quiz.submitted = true;
+
+      let correctCount = 0;
+      const lvlNum = quiz.level;
+
+      quiz.questions.forEach((q, idx) => {
+        const ans = quiz.answers[idx];
+        const ok = checkLevelQuestionCorrect(lvlNum, q, ans);
+        if (ok) {
+          correctCount++;
+        } else {
+          recordMistake({
+            id: q.id,
+            feature: q.f,
+            levelLabel: q.source,
+            audioText: lvlNum === 3 ? q.audio : q.t,
+            questionPrompt: lvlNum === 1 ? q.q : lvlNum === 2 ? `Identify connected speech in: "${q.t}"` : 'Listen to the audio and type the connected speech phrase.',
+            userWrongAnswer: formatLevelUserAnswer(lvlNum, q, ans),
+            correctAnswer: formatLevelCorrectAnswer(lvlNum, q),
+            explanation: q.exp,
+            questionObj: q
+          });
+        }
+      });
+
+      const total = quiz.questions.length;
+      const pct = Math.round((correctCount / total) * 100);
+
+      if (AppState.userData) {
+        // Update best score if full 10-question exercise
+        if (!quiz.retryMode && total === 10) {
+          const key = `${lvlNum}-${quiz.exerciseNum}`;
+          const prevBest = AppState.userData.levelExerciseBest[key] || 0;
+          if (correctCount > prevBest) {
+            AppState.userData.levelExerciseBest[key] = correctCount;
+          }
+        }
+        AppState.userData.history.unshift({
+          id: Date.now(),
+          activity: `Level ${lvlNum} – Exercise ${quiz.exerciseNum}`,
+          featureOrLevel: `Level ${lvlNum}`,
+          date: new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }),
+          scorePct: pct,
+          correct: correctCount,
+          total
+        });
+        saveCurrentUserData();
+      }
+
+      // Check unlock notifications
+      const nextStats = getLevelStats(lvlNum + 1);
+      if (lvlNum < 3 && nextStats.unlocked) {
+        showToast(`🎉 Congratulations! Level ${lvlNum + 1} is now unlocked!`);
+      }
+
+      render();
+    }
+
+    function retryIncorrectLevelQuestions() {
+      const quiz = AppState.activeQuiz;
+      if (!quiz) return;
+      const wrongQs = quiz.questions.filter((q, idx) => !checkLevelQuestionCorrect(quiz.level, q, quiz.answers[idx]));
+      if (wrongQs.length > 0) {
+        initLevelExerciseQuiz(quiz.level, quiz.exerciseNum, wrongQs);
+        render();
+      }
+    }
+
+    function renderLevelExerciseWorkspace() {
+      const quiz = AppState.activeQuiz;
+      const lvlNum = quiz.level;
+      const total = quiz.questions.length;
+
+      let correctCount = 0;
+      if (quiz.submitted) {
+        quiz.questions.forEach((q, idx) => {
+          if (checkLevelQuestionCorrect(lvlNum, q, quiz.answers[idx])) correctCount++;
+        });
+      }
+      const incorrectCount = total - correctCount;
+      const scorePct = Math.round((correctCount / total) * 100);
+
+      return `
+        <div class="space-y-6">
+          <!-- Submission Score Banner -->
+          ${quiz.submitted ? `
+            <div class="rounded-3xl bg-gradient-to-r from-indigo-600 to-purple-600 text-white p-6 sm:p-7 shadow-lg space-y-4 fade-in">
+              <div class="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <span class="text-xs font-bold uppercase tracking-wider text-indigo-200">Exercise ${quiz.exerciseNum} Results</span>
+                  <h2 class="text-2xl sm:text-3xl font-extrabold mt-1">Score: ${scorePct}% (${correctCount} / ${total})</h2>
+                </div>
+                <div class="flex gap-3">
+                  <div class="px-4 py-2 rounded-2xl bg-white/15 text-center">
+                    <div class="text-xl font-extrabold">${correctCount}</div>
+                    <div class="text-xs">Correct</div>
+                  </div>
+                  <div class="px-4 py-2 rounded-2xl bg-white/15 text-center">
+                    <div class="text-xl font-extrabold">${incorrectCount}</div>
+                    <div class="text-xs">Incorrect</div>
+                  </div>
+                </div>
+              </div>
+              <div class="flex flex-wrap gap-3">
+                ${incorrectCount > 0 ? `
+                  <button onclick="retryIncorrectLevelQuestions()"
+                    class="px-5 py-2.5 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-900 font-bold text-sm shadow transition">
+                    Retry Incorrect Questions (${incorrectCount})
+                  </button>
+                ` : ''}
+                <button onclick="initLevelExerciseQuiz(${lvlNum}, ${quiz.exerciseNum}); render();"
+                  class="px-5 py-2.5 rounded-2xl bg-white text-indigo-700 hover:bg-indigo-50 font-bold text-sm shadow transition">
+                  Try Again
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          <!-- Questions -->
+          <div class="space-y-5">
+            ${quiz.questions.map((q, idx) => {
+              const ans = quiz.answers[idx];
+              const isCorrect = quiz.submitted ? checkLevelQuestionCorrect(lvlNum, q, ans) : null;
+
+              // LEVEL 1: Full Visual Cues (Audio + Transcript + IPA, no feature label)
+              if (lvlNum === 1) {
+                return `
+                  <div class="bg-white rounded-3xl p-6 border ${quiz.submitted ? (isCorrect ? 'border-emerald-300' : 'border-rose-300') : 'border-slate-100'} shadow-sm space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <span class="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 text-xs font-bold">Question ${idx + 1}</span>
+                      ${renderAudioPlayer({
+                        id: `l1-aud-${q.id}-${idx}`,
+                        text: q.t,
+                        mode: 'natural',
+                        label: 'Play Audio',
+                        compact: true
+                      })}
+                    </div>
+
+                    <div class="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-1">
+                      <div class="text-lg font-bold text-slate-900">${q.t}</div>
+                      <div class="text-sm font-mono text-indigo-600 font-semibold">${q.ipa}</div>
+                    </div>
+
+                    <p class="text-sm sm:text-base font-bold text-slate-800">${q.q}</p>
+
+                    <div class="space-y-2">
+                      ${q.shuffledOpts.map((opt, oIdx) => {
+                        const selected = ans === opt;
+                        let style = selected
+                          ? 'bg-indigo-50 border-indigo-600 text-indigo-900 font-semibold'
+                          : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700';
+                        if (quiz.submitted) {
+                          if (opt === q.correctText) style = 'bg-emerald-50 border-emerald-500 text-emerald-900 font-semibold';
+                          else if (selected) style = 'bg-rose-50 border-rose-500 text-rose-900 font-semibold';
+                          else style = 'bg-slate-50 border-slate-100 text-slate-400';
+                        }
+                        return `
+                          <button type="button" ${quiz.submitted ? 'disabled' : ''} onclick="handleLevel1Select(${idx}, ${oIdx})"
+                            class="w-full text-left p-3.5 rounded-2xl border-2 text-sm transition flex items-center justify-between ${style}">
+                            <span>${opt}</span>
+                            ${quiz.submitted && opt === q.correctText ? '<span class="text-emerald-600 font-bold">✓</span>' : ''}
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+
+                    ${quiz.submitted ? `
+                      <div class="p-3.5 rounded-2xl ${isCorrect ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'} text-sm">
+                        <strong>${isCorrect ? 'Correct:' : 'Explanation:'}</strong> ${q.exp}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }
+
+              // LEVEL 2: Partial Cues (Audio + Transcript ONLY, Clickable words)
+              if (lvlNum === 2) {
+                const words = q.t.split(' ');
+                const selectedIndices = Array.isArray(ans) ? ans : [];
+                return `
+                  <div class="bg-white rounded-3xl p-6 border ${quiz.submitted ? (isCorrect ? 'border-emerald-300' : 'border-rose-300') : 'border-slate-100'} shadow-sm space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <span class="px-3 py-1 rounded-full bg-amber-50 text-amber-800 text-xs font-bold">Question ${idx + 1}</span>
+                      ${renderAudioPlayer({
+                        id: `l2-aud-${q.id}-${idx}`,
+                        text: q.t,
+                        mode: 'natural',
+                        label: 'Play Audio',
+                        compact: true
+                      })}
+                    </div>
+
+                    <p class="text-sm font-semibold text-slate-600">Click the words in the sentence that demonstrate connected speech:</p>
+
+                    <div class="flex flex-wrap gap-2 p-4 rounded-2xl bg-slate-50 border border-slate-200/80">
+                      ${words.map((w, wIdx) => {
+                        const isPicked = selectedIndices.includes(wIdx);
+                        const isTarget = q.target.includes(wIdx);
+                        let wordStyle = isPicked
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                          : 'bg-white text-slate-800 border-slate-200 hover:border-indigo-400';
+
+                        if (quiz.submitted) {
+                          if (isTarget) {
+                            wordStyle = 'bg-emerald-600 text-white border-emerald-600 shadow-sm';
+                          } else if (isPicked && !isTarget) {
+                            wordStyle = 'bg-rose-500 text-white border-rose-500';
+                          } else {
+                            wordStyle = 'bg-white text-slate-500 border-slate-200';
+                          }
+                        }
+
+                        return `
+                          <button type="button" ${quiz.submitted ? 'disabled' : ''} onclick="handleLevel2WordToggle(${idx}, ${wIdx})"
+                            class="px-3.5 py-2 rounded-xl border-2 text-base font-bold transition ${wordStyle}">
+                            ${w}
+                          </button>
+                        `;
+                      }).join('')}
+                    </div>
+
+                    ${quiz.submitted ? `
+                      <div class="p-3.5 rounded-2xl ${isCorrect ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'} text-sm space-y-1">
+                        <div><strong>Correct Connected Words:</strong> "${formatLevelCorrectAnswer(2, q)}"</div>
+                        <div>${q.exp}</div>
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }
+
+              // LEVEL 3: Audio Only (No transcript, no IPA before answering)
+              const typedVal = ans || '';
+              return `
+                <div class="bg-white rounded-3xl p-6 border ${quiz.submitted ? (isCorrect ? 'border-emerald-300' : 'border-rose-300') : 'border-slate-100'} shadow-sm space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3">
+                    <span class="px-3 py-1 rounded-full bg-purple-100 text-purple-800 text-xs font-bold">Question ${idx + 1} – Audio Only</span>
+                    ${renderAudioPlayer({
+                      id: `l3-aud-${q.id}-${idx}`,
+                      text: q.audio,
+                      mode: 'natural',
+                      label: 'Listen to Audio',
+                      compact: true
+                    })}
+                  </div>
+
+                  <p class="text-sm sm:text-base font-bold text-slate-800">Listen carefully and type the exact connected speech phrase you hear:</p>
+
+                  <input type="text" ${quiz.submitted ? 'disabled' : ''} value="${typedVal.replace(/"/g, '&quot;')}"
+                    oninput="handleLevel3Input(${idx}, this.value)"
+                    placeholder="Type the connected phrase here (e.g., turn off)..."
+                    class="w-full px-4 py-3 rounded-2xl border-2 ${quiz.submitted ? (isCorrect ? 'border-emerald-500 bg-emerald-50/40' : 'border-rose-400 bg-rose-50/40') : 'border-slate-200 focus:border-indigo-500'} focus:outline-none text-sm font-medium" />
+
+                  ${quiz.submitted ? `
+                    <div class="p-4 rounded-2xl ${isCorrect ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'} text-sm space-y-1.5 fade-in">
+                      <div><strong>Original Sentence:</strong> "${q.full}"</div>
+                      <div><strong>Connected Phrase:</strong> "${q.answer}" <span class="px-2 py-0.5 rounded-full bg-white/80 text-xs font-bold uppercase ml-1">${FEATURES_DATA[q.f]?.name || q.f}</span></div>
+                      <div>${q.exp}</div>
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <!-- Submit Button -->
+          ${!quiz.submitted ? `
+            <div class="flex justify-end pt-2">
+              <button onclick="submitLevelExercise()"
+                class="px-8 py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white font-bold text-base shadow-lg transition">
+                Submit Exercise ${quiz.exerciseNum}
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // 8.8 MISTAKE BANK – Personalized Review System
+    function renderMistakeBankPage() {
+      // If practicing mistakes in custom quiz mode
+      if (AppState.mistakePracticeQuiz) {
+        return renderMistakePracticeQuiz();
+      }
+
+      const bank = AppState.userData?.mistakeBank || [];
+      const totalMistakes = bank.length;
+      const unresolvedCount = bank.filter(m => m.status === 'Needs Review').length;
+      const correctedCount = bank.filter(m => m.status === 'Corrected').length;
+
+      // Most challenging feature
+      const countsByFeat = { linking: 0, elision: 0, assimilation: 0, weakforms: 0 };
+      bank.forEach(m => {
+        countsByFeat[m.feature] = (countsByFeat[m.feature] || 0) + m.mistakeCount;
+      });
+      let topFeatKey = null;
+      let topFeatVal = 0;
+      Object.entries(countsByFeat).forEach(([k, v]) => {
+        if (v > topFeatVal) {
+          topFeatVal = v;
+          topFeatKey = k;
+        }
+      });
+
+      const filtered = bank.filter(m => {
+        const matchFeat = AppState.mistakeFilterFeature === 'all' || m.feature === AppState.mistakeFilterFeature;
+        const matchStatus = AppState.mistakeFilterStatus === 'all' || m.status === AppState.mistakeFilterStatus;
+        return matchFeat && matchStatus;
+      });
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 fade-in">
+          <!-- Encouraging Notebook Header -->
+          <div class="rounded-3xl bg-gradient-to-r from-amber-50 via-purple-50 to-sky-50 border border-purple-100 p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div class="space-y-2 max-w-2xl">
+              <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white text-purple-700 text-xs font-bold shadow-sm">
+                <span>📓 Personal Mistake Bank</span>
+              </div>
+              <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900">Every mistake is a step toward better pronunciation!</h1>
+              <p class="text-sm sm:text-base text-slate-600">
+                Keep practicing. You’re getting closer to speaking naturally! Revisit tricky questions below or launch a personalized review session.
+              </p>
+            </div>
+            <button onclick="startMistakePracticeSession()" ${bank.length === 0 ? 'disabled' : ''}
+              class="px-6 py-3.5 rounded-2xl ${bank.length === 0 ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white shadow-lg'} font-bold text-sm shrink-0 transition">
+              🎯 Practice My Mistakes
+            </button>
+          </div>
+
+          <!-- Dashboard Stats -->
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Total Questions to Review</div>
+              <div class="text-3xl font-extrabold text-slate-900 mt-1">${totalMistakes}</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-rose-100 shadow-sm">
+              <div class="text-xs font-semibold text-rose-600">Needs Review</div>
+              <div class="text-3xl font-extrabold text-rose-600 mt-1">${unresolvedCount}</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-emerald-100 shadow-sm">
+              <div class="text-xs font-semibold text-emerald-600">Successfully Corrected</div>
+              <div class="text-3xl font-extrabold text-emerald-600 mt-1">${correctedCount}</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-purple-100 shadow-sm">
+              <div class="text-xs font-semibold text-purple-600">Most Challenging Feature</div>
+              <div class="text-xl font-extrabold text-purple-700 mt-2">${topFeatKey ? FEATURES_DATA[topFeatKey].name : 'None yet'}</div>
+            </div>
+          </div>
+
+          <!-- Filter Bar -->
+          <div class="flex flex-wrap items-center justify-between gap-4 bg-white p-4 rounded-2xl border border-slate-100 shadow-sm">
+            <div class="flex flex-wrap gap-1.5">
+              ${['all', 'linking', 'elision', 'assimilation', 'weakforms'].map(fKey => `
+                <button onclick="AppState.mistakeFilterFeature='${fKey}'; render();"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition ${AppState.mistakeFilterFeature === fKey ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                  ${fKey === 'all' ? 'All Features' : FEATURES_DATA[fKey].name}
+                </button>
+              `).join('')}
+            </div>
+
+            <div class="flex gap-1.5">
+              ${['all', 'Needs Review', 'Corrected'].map(st => `
+                <button onclick="AppState.mistakeFilterStatus='${st}'; render();"
+                  class="px-3.5 py-1.5 rounded-xl text-xs font-semibold transition ${AppState.mistakeFilterStatus === st ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">
+                  ${st === 'all' ? 'All Statuses' : st}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <!-- Mistake Cards List -->
+          ${filtered.length === 0 ? `
+            <div class="bg-white rounded-3xl p-12 text-center border border-slate-100 space-y-3">
+              <div class="text-4xl">🌟</div>
+              <h3 class="text-lg font-bold text-slate-900">No mistakes found in this view!</h3>
+              <p class="text-sm text-slate-500 max-w-md mx-auto">Complete exercises in Learn or Practice. Any missed questions will automatically appear here for smart review.</p>
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${filtered.map(m => {
+                const feat = FEATURES_DATA[m.feature] || FEATURES_DATA.linking;
+                const isReviewing = AppState.mistakeReviewId === m.id;
+                return `
+                  <div class="notebook-paper bg-white rounded-3xl p-6 border-l-8 ${m.status === 'Corrected' ? 'border-l-emerald-500' : 'border-l-rose-400'} border border-slate-100 shadow-sm space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold ${feat.badgeColor} border">${feat.name}</span>
+                        <span class="text-xs font-medium text-slate-500">${m.levelLabel}</span>
+                        <span class="text-xs text-slate-400">• ${m.date}</span>
+                        <span class="px-2.5 py-0.5 rounded-full bg-amber-50 text-amber-800 text-xs font-semibold">Missed ${m.mistakeCount}x</span>
+                      </div>
+
+                      <div class="flex items-center gap-2">
+                        <span class="px-3 py-1 rounded-full text-xs font-bold ${m.status === 'Corrected' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-700'}">
+                          ${m.status === 'Corrected' ? '✓ Corrected' : 'Needs Review'}
+                        </span>
+                        <button onclick="AppState.mistakeReviewId = '${isReviewing ? '' : m.id}'; render();"
+                          class="px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition">
+                          ${isReviewing ? 'Close Review' : 'Review Question'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                      <p class="text-base font-bold text-slate-900">${m.questionPrompt}</p>
+                      ${renderAudioPlayer({
+                        id: `mb-aud-${m.id}`,
+                        text: m.audioText,
+                        mode: 'natural',
+                        label: 'Play Audio',
+                        compact: true
+                      })}
+                    </div>
+
+                    ${!isReviewing ? `
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm pt-1">
+                        <div class="p-3 rounded-2xl bg-rose-50/70 border border-rose-100 text-rose-900">
+                          <span class="font-semibold">Your Previous Answer:</span> ${m.userWrongAnswer}
+                        </div>
+                        <div class="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-100 text-emerald-900">
+                          <span class="font-semibold">Correct Answer:</span> ${m.correctAnswer}
+                        </div>
+                      </div>
+                    ` : `
+                      <!-- Interactive Re-Attempt Box (Does NOT reveal answer before submitting) -->
+                      <div class="p-5 rounded-2xl bg-indigo-50/60 border border-indigo-200 space-y-3 fade-in">
+                        <div class="text-xs font-bold uppercase tracking-wider text-indigo-700">Try Answering Again</div>
+                        <input id="mb-retry-input-${m.id}" type="text" placeholder="Type your corrected answer here..."
+                          class="w-full px-4 py-3 rounded-2xl bg-white border border-indigo-200 focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm" />
+                        <div class="flex items-center gap-3">
+                          <button onclick="submitSingleMistakeReview('${m.id}')"
+                            class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">
+                            Submit Attempt
+                          </button>
+                        </div>
+                        <div id="mb-retry-feedback-${m.id}" class="hidden text-sm p-3.5 rounded-xl"></div>
+                      </div>
+                    `}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function submitSingleMistakeReview(mistakeId) {
+      const bank = AppState.userData?.mistakeBank || [];
+      const item = bank.find(m => m.id === mistakeId);
+      const inp = document.getElementById(`mb-retry-input-${mistakeId}`);
+      const fb = document.getElementById(`mb-retry-feedback-${mistakeId}`);
+      if (!item || !inp || !fb) return;
+
+      const clean = (s) => (s || '').toLowerCase().replace(/[.,?!'"’/]/g, '').replace(/\s+/g, ' ').trim();
+      const userClean = clean(inp.value);
+      const corrClean = clean(item.correctAnswer);
+
+      if (!userClean) {
+        showToast('Please enter an answer first.', 'error');
+        return;
+      }
+
+      const isMatch = userClean === corrClean || (corrClean.length > 5 && corrClean.includes(userClean) && userClean.length >= 4);
+      fb.classList.remove('hidden');
+
+      if (isMatch) {
+        item.status = 'Corrected';
+        saveCurrentUserData();
+        fb.className = 'text-sm p-4 rounded-2xl bg-emerald-100 text-emerald-900 border border-emerald-300 space-y-1';
+        fb.innerHTML = `<div class="font-bold">🎉 Excellent! Marked as Corrected.</div><div>${item.explanation}</div>`;
+        showToast('Great job! Question marked as Corrected.');
+      } else {
+        item.mistakeCount += 1;
+        item.status = 'Needs Review';
+        saveCurrentUserData();
+        fb.className = 'text-sm p-4 rounded-2xl bg-rose-100 text-rose-900 border border-rose-300 space-y-1';
+        fb.innerHTML = `<div class="font-bold">Keep trying! Correct answer: "${item.correctAnswer}"</div><div>${item.explanation}</div>`;
+      }
+    }
+
+    function startMistakePracticeSession() {
+      const bank = AppState.userData?.mistakeBank || [];
+      if (bank.length === 0) return;
+      // Prioritize unresolved & highest mistakeCount
+      const sorted = [...bank].sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'Needs Review' ? -1 : 1;
+        return b.mistakeCount - a.mistakeCount;
+      });
+      AppState.mistakePracticeQuiz = {
+        items: sorted.slice(0, 10),
+        answers: {},
+        submitted: false
+      };
+      render();
+    }
+
+    function submitMistakePracticeSession() {
+      const mp = AppState.mistakePracticeQuiz;
+      if (!mp) return;
+      mp.submitted = true;
+      const clean = (s) => (s || '').toLowerCase().replace(/[.,?!'"’/]/g, '').replace(/\s+/g, ' ').trim();
+
+      mp.items.forEach((m, idx) => {
+        const userAns = clean(mp.answers[idx]);
+        const corrAns = clean(m.correctAnswer);
+        const ok = userAns && (userAns === corrAns || (corrAns.length > 5 && corrAns.includes(userAns) && userAns.length >= 4));
+        if (ok) {
+          m.status = 'Corrected';
+        } else {
+          m.mistakeCount += 1;
+          m.status = 'Needs Review';
+        }
+      });
+      saveCurrentUserData();
+      render();
+    }
+
+    function renderMistakePracticeQuiz() {
+      const mp = AppState.mistakePracticeQuiz;
+      const clean = (s) => (s || '').toLowerCase().replace(/[.,?!'"’/]/g, '').replace(/\s+/g, ' ').trim();
+      let correctCount = 0;
+      if (mp.submitted) {
+        mp.items.forEach((m, idx) => {
+          const u = clean(mp.answers[idx]);
+          const c = clean(m.correctAnswer);
+          if (u && (u === c || (c.length > 5 && c.includes(u) && u.length >= 4))) correctCount++;
+        });
+      }
+      const pct = Math.round((correctCount / mp.items.length) * 100);
+
+      return `
+        <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 fade-in">
+          <div class="flex items-center justify-between">
+            <button onclick="AppState.mistakePracticeQuiz=null; render();" class="px-4 py-2 rounded-2xl bg-white border border-slate-200 text-sm font-semibold text-slate-700">
+              ← Back to Mistake Bank
+            </button>
+            <span class="text-xs font-bold uppercase tracking-wider text-purple-700 bg-purple-100 px-3.5 py-1.5 rounded-full">
+              Personalized Mistake Drill (${mp.items.length} Questions)
+            </span>
+          </div>
+
+          ${mp.submitted ? `
+            <div class="rounded-3xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white p-6 shadow-lg flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <div class="text-xs font-bold uppercase text-emerald-100">Review Session Complete</div>
+                <h2 class="text-2xl font-extrabold mt-1">Score: ${pct}% (${correctCount}/${mp.items.length} Corrected)</h2>
+              </div>
+              <button onclick="startMistakePracticeSession()" class="px-5 py-2.5 rounded-2xl bg-white text-emerald-800 font-bold text-sm shadow">
+                Practice Again
+              </button>
+            </div>
+          ` : ''}
+
+          <div class="space-y-4">
+            ${mp.items.map((m, idx) => {
+              const u = clean(mp.answers[idx]);
+              const c = clean(m.correctAnswer);
+              const ok = mp.submitted && u && (u === c || (c.length > 5 && c.includes(u) && u.length >= 4));
+              return `
+                <div class="bg-white rounded-3xl p-6 border ${mp.submitted ? (ok ? 'border-emerald-300' : 'border-rose-300') : 'border-slate-100'} shadow-sm space-y-3">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="text-xs font-bold text-indigo-600">${FEATURES_DATA[m.feature]?.name} • Missed ${m.mistakeCount}x</span>
+                    ${renderAudioPlayer({
+                      id: `mp-aud-${idx}`,
+                      text: m.audioText,
+                      mode: 'natural',
+                      label: 'Listen',
+                      compact: true
+                    })}
+                  </div>
+                  <p class="font-bold text-slate-900">${m.questionPrompt}</p>
+                  <input type="text" ${mp.submitted ? 'disabled' : ''} value="${(mp.answers[idx] || '').replace(/"/g, '&quot;')}"
+                    oninput="AppState.mistakePracticeQuiz.answers[${idx}] = this.value"
+                    placeholder="Type your answer..."
+                    class="w-full px-4 py-3 rounded-2xl border border-slate-200 text-sm" />
+                  ${mp.submitted ? `
+                    <div class="p-3.5 rounded-2xl ${ok ? 'bg-emerald-50 text-emerald-900' : 'bg-rose-50 text-rose-900'} text-sm">
+                      <strong>${ok ? '✓ Corrected!' : `Correct Answer: ${m.correctAnswer}`}</strong> — ${m.explanation}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          ${!mp.submitted ? `
+            <div class="flex justify-end">
+              <button onclick="submitMistakePracticeSession()" class="px-7 py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm shadow-lg">
+                Submit Review Answers
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    // 8.9 PROGRESS – Personal Learning Dashboard
+    function renderProgressPage() {
+      const ud = AppState.userData || getDefaultUserData();
+      const lessonsDone = ud.completedLessons.length;
+      const history = ud.history || [];
+      const totalActivities = history.length;
+      const avgScore = totalActivities > 0
+        ? Math.round(history.reduce((sum, h) => sum + h.scorePct, 0) / totalActivities)
+        : 0;
+
+      const l1 = getLevelStats(1);
+      const l2 = getLevelStats(2);
+      const l3 = getLevelStats(3);
+      const unlockedCount = [l1, l2, l3].filter(l => l.unlocked).length;
+
+      const bank = ud.mistakeBank || [];
+      const correctedMistakes = bank.filter(m => m.status === 'Corrected').length;
+      const unresolvedMistakes = bank.filter(m => m.status === 'Needs Review').length;
+
+      return `
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8 fade-in">
+          <div>
+            <h1 class="text-3xl font-extrabold text-slate-900">Your Learning Progress</h1>
+            <p class="text-sm sm:text-base text-slate-600 mt-1">Personal performance overview for <strong>${AppState.currentUser?.name}</strong>.</p>
+          </div>
+
+          <!-- 6.1 Learning Overview -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Lessons Completed</div>
+              <div class="text-3xl font-extrabold text-indigo-600 mt-1">${lessonsDone} / 4</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Practice Completed</div>
+              <div class="text-3xl font-extrabold text-purple-600 mt-1">${totalActivities}</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Average Score</div>
+              <div class="text-3xl font-extrabold text-emerald-600 mt-1">${avgScore}%</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Learning Time</div>
+              <div class="text-3xl font-extrabold text-sky-600 mt-1">${ud.studyMinutes || 1}m</div>
+            </div>
+            <div class="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Unlocked Levels</div>
+              <div class="text-3xl font-extrabold text-amber-600 mt-1">${unlockedCount} / 3</div>
+            </div>
+          </div>
+
+          <!-- 6.2 Feature Progress & 6.3 Level Progress -->
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <!-- Feature Progress -->
+            <div class="bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-sm space-y-5">
+              <h2 class="text-lg font-extrabold text-slate-900">Connected Speech Feature Mastery</h2>
+              <div class="space-y-4">
+                ${['linking', 'elision', 'assimilation', 'weakforms'].map(key => {
+                  const feat = FEATURES_DATA[key];
+                  const studied = ud.completedLessons.includes(key);
+                  const scores = ud.featureScores[key] || [];
+                  const featAvg = scores.length > 0 ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0;
+                  return `
+                    <div class="space-y-1.5">
+                      <div class="flex items-center justify-between text-sm">
+                        <div class="flex items-center gap-2">
+                          <span class="font-bold text-slate-800">${feat.name}</span>
+                          <span class="text-xs px-2 py-0.5 rounded-full ${studied ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">
+                            ${studied ? 'Lesson Viewed' : 'Not Started'}
+                          </span>
+                        </div>
+                        <span class="font-bold text-indigo-600">Avg: ${featAvg}%</span>
+                      </div>
+                      <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                        <div class="h-full bg-gradient-to-r from-indigo-500 to-purple-500 rounded-full" style="width: ${featAvg}%"></div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+
+            <!-- Level Progress & Mistake Bank Summary -->
+            <div class="space-y-6">
+              <div class="bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-sm space-y-4">
+                <h2 class="text-lg font-extrabold text-slate-900">Practice Level Progress</h2>
+                ${[
+                  { num: 1, name: 'Level 1 – Beginner', st: l1 },
+                  { num: 2, name: 'Level 2 – Intermediate', st: l2 },
+                  { num: 3, name: 'Level 3 – Advanced', st: l3 }
+                ].map(item => `
+                  <div class="space-y-1.5">
+                    <div class="flex items-center justify-between text-sm">
+                      <span class="font-bold text-slate-800">${item.name}</span>
+                      <span class="text-xs font-bold ${item.st.completed ? 'text-emerald-600' : item.st.unlocked ? 'text-indigo-600' : 'text-slate-400'}">
+                        ${item.st.completed ? 'Completed' : item.st.unlocked ? 'In Progress' : '🔒 Locked'} (${item.st.pct}%)
+                      </span>
+                    </div>
+                    <div class="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div class="h-full ${item.st.completed ? 'bg-emerald-500' : 'bg-sky-500'} rounded-full" style="width: ${item.st.pct}%"></div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+
+              <!-- Mistake Bank Integration -->
+              <div class="bg-white rounded-3xl p-6 border border-slate-100 shadow-sm space-y-3">
+                <div class="flex items-center justify-between">
+                  <h2 class="text-lg font-extrabold text-slate-900">Mistake Bank Improvement</h2>
+                  <button onclick="navigate('mistake-bank')" class="text-xs font-bold text-indigo-600 hover:underline">Open Bank →</button>
+                </div>
+                <div class="grid grid-cols-3 gap-3 text-center">
+                  <div class="p-3 rounded-2xl bg-slate-50">
+                    <div class="text-xl font-extrabold text-slate-900">${bank.length}</div>
+                    <div class="text-xs text-slate-500">Collected</div>
+                  </div>
+                  <div class="p-3 rounded-2xl bg-emerald-50">
+                    <div class="text-xl font-extrabold text-emerald-600">${correctedMistakes}</div>
+                    <div class="text-xs text-emerald-700">Corrected</div>
+                  </div>
+                  <div class="p-3 rounded-2xl bg-rose-50">
+                    <div class="text-xl font-extrabold text-rose-600">${unresolvedMistakes}</div>
+                    <div class="text-xs text-rose-700">Needs Review</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6.4 Performance History -->
+          <div class="bg-white rounded-3xl p-6 sm:p-7 border border-slate-100 shadow-sm space-y-4">
+            <h2 class="text-lg font-extrabold text-slate-900">Performance History</h2>
+            ${history.length === 0 ? `
+              <p class="text-sm text-slate-500 py-4">No completed practice activities yet. Complete a practice quiz to see your history here!</p>
+            ` : `
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse">
+                  <thead>
+                    <tr class="border-b border-slate-100 text-xs font-bold uppercase text-slate-400">
+                      <th class="py-3 pr-4">Activity</th>
+                      <th class="py-3 px-4">Feature / Level</th>
+                      <th class="py-3 px-4">Date</th>
+                      <th class="py-3 pl-4 text-right">Score</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 text-sm">
+                    ${history.slice(0, 15).map(h => `
+                      <tr>
+                        <td class="py-3.5 pr-4 font-semibold text-slate-800">${h.activity}</td>
+                        <td class="py-3.5 px-4 text-slate-600">${h.featureOrLevel}</td>
+                        <td class="py-3.5 px-4 text-slate-500">${h.date}</td>
+                        <td class="py-3.5 pl-4 text-right">
+                          <span class="px-3 py-1 rounded-full text-xs font-bold ${h.scorePct >= 70 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">
+                            ${h.scorePct}% (${h.correct}/${h.total})
+                          </span>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ============================================================================
+       9. MAIN RENDER LOOP
+       ============================================================================ */
+    function render() {
+      const app = document.getElementById('app');
+      if (!app) return;
+
+      if (!AppState.currentUser) {
+        app.innerHTML = renderLandingPage();
+        return;
+      }
+
+      let content = '';
+      switch (AppState.route) {
+        case 'home':
+          content = renderHomePage();
+          break;
+        case 'learn':
+          content = renderLearnPage();
+          break;
+        case 'lesson':
+          content = renderLessonPage();
+          break;
+        case 'feature-practice':
+          content = renderFeaturePracticePage();
+          break;
+        case 'practice':
+          content = renderPracticePage();
+          break;
+        case 'mistake-bank':
+          content = renderMistakeBankPage();
+          break;
+        case 'progress':
+          content = renderProgressPage();
+          break;
+        default:
+          content = renderHomePage();
+      }
+
+      app.innerHTML = `
+        ${renderNavbar()}
+        <main class="flex-1">${content}</main>
+        <footer class="mt-12 border-t border-slate-200/70 bg-white/70 py-6 text-center text-xs text-slate-500">
+          EchoLearn • Connected Speech Learning Platform for Vietnamese EFL Learners
+        </footer>
+      `;
+    }
+
+    window.onload = function () {
+      AudioEngine.init();
+      seedTeacherAccount();
+      restoreSession();
+      render();
+    };
+  </script>
+</body>
+</html>
